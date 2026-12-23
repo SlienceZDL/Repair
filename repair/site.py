@@ -1,0 +1,373 @@
+"""Container identity, distribution from gpu3, and launch gates."""
+
+import ipaddress
+import json
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from .plan import (
+    BASE,
+    BIN,
+    CUDA,
+    HOSTS,
+    LIB,
+    MPI,
+    PIN,
+    PY,
+    SRC,
+    addresses,
+    environment,
+    read,
+    require,
+    sha,
+    write,
+)
+
+KIT = BASE / "Repair"
+CONTROLLER = "gpu3"
+RUNNERS = (
+    BASE / "probe/build/bin/vericcl-probe",
+    BASE / "native/build/bin/vericcl-native",
+    BIN / "all_gather_perf",
+    BIN / "all_reduce_perf",
+)
+TAR = (
+    "python",
+    "env",
+    "bin",
+    "VeriCCL/vericcl",
+    "VeriCCL/schemas",
+    "Repair/repair",
+    "rt/build/lib",
+    "native/build",
+    "probe/build",
+    "manifest.json",
+)
+GIB = 1 << 30
+
+
+def command(argv, timeout=30):
+    return subprocess.run(
+        list(map(str, argv)),
+        check=True,
+        capture_output=False,
+        stdout=subprocess.PIPE,
+        text=True,
+        timeout=timeout,
+    ).stdout.strip()
+
+
+def bond0():
+    info = json.loads(command(["ip", "-j", "-4", "addr", "show", "dev", "bond0"]))
+    ips = [a["local"] for a in info[0]["addr_info"] if a["scope"] == "global"]
+    require(len(ips) == 1, "ambiguous bond0")
+    return ips[0]
+
+
+def identity(host):
+    require(
+        host in HOSTS[4]
+        and sys.platform == "linux"
+        and os.geteuid() == 0
+        and Path.home() == Path("/root")
+        and BASE.resolve() == BASE
+        and (BASE / "identity").read_text().strip() == host,
+        "wrong container or user",
+    )
+    require(not BASE.stat().st_mode & 0o077, "use a private directory (mode 700)")
+    return bond0()
+
+
+def controller():
+    require(
+        identity(CONTROLLER) == addresses()[CONTROLLER] and os.getenv("REPAIR_ON_SITE") == "1",
+        "source env.sh inside the authorized gpu3 container",
+    )
+    require(
+        Path(sys.executable) == PY and Path(__file__).resolve().parent == KIT / "repair",
+        "wrong kit or Python",
+    )
+    require(
+        all(shutil.which(k) == str(KIT / "transport" / k) for k in ("ssh", "scp"))
+        and os.getenv("OMPI_MCA_plm_rsh_agent") == str(KIT / "transport/ssh")
+        and os.getenv("OMPI_MCA_plm_rsh_no_tree_spawn") == "1",
+        "unexpected SSH route",
+    )
+    require(
+        os.environ.get("CUDA_VISIBLE_DEVICES", "0,1,2,3,4,5,6,7") == "0,1,2,3,4,5,6,7",
+        "do not override a GPU allocation",
+    )
+    require(command(["git", "-C", SRC, "rev-parse", "HEAD"]) == PIN, "wrong VeriCCL version")
+    command(["git", "-C", SRC, "diff", "--exit-code", "HEAD", "--"])
+    require(shutil.disk_usage(BASE).free >= 32 * GIB, "less than 32 GiB free on controller")
+
+
+def parallel(fn, hosts):
+    with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
+        return dict(zip(hosts, pool.map(fn, hosts), strict=True))
+
+
+def remote(host, args, timeout=60):
+    require(host in HOSTS[4], "unapproved alias")
+    if host == CONTROLLER:
+        return command(args, timeout)
+    return command(["ssh", addresses()[host], shlex.join(list(map(str, args)))], timeout)
+
+
+def worker(host, module, *args):
+    argv = [
+        "env",
+        "PYTHONPATH=" + str(KIT) + ":" + str(SRC),
+        "PYTHONNOUSERSITE=1",
+        "LD_LIBRARY_PATH=" + environment(4)["LD_LIBRARY_PATH"],
+        "PATH=" + str(MPI / "bin") + ":" + str(CUDA / "bin") + ":/usr/local/bin:/usr/bin:/bin",
+        PY,
+        "-m",
+        "repair." + module,
+        *args,
+    ]
+    return json.loads(remote(host, argv, 90))
+
+
+def copy_to(host, src, target):
+    require(
+        host in HOSTS[4][:-1]
+        and target.parent in (BASE, BASE / "xml")
+        and (target.name == "stage.tar" or target.suffix == ".xml"),
+        "unexpected transfer",
+    )
+    command(["scp", "-q", src, addresses()[host] + ":" + str(target)], timeout=900)
+
+
+def fingerprint():
+    files = [*RUNNERS, LIB / "libnccl.so.2", BASE / "native/build/lib/libvericcl.so", PY]
+    for root in (KIT / "repair", SRC / "vericcl", SRC / "schemas"):
+        files.extend(p for p in root.rglob("*") if p.suffix in (".py", ".json", ".so") and p.is_file())
+    return {str(p.relative_to(BASE)): sha(p) for p in sorted(files)}
+
+
+def manifest():
+    controller()
+    require(
+        not command(["git", "-C", KIT, "status", "--porcelain", "--untracked-files=no"]), "modified kit"
+    )
+    record = dict(
+        vericcl=PIN,
+        kit=command(["git", "-C", KIT, "rev-parse", "HEAD"]),
+        perf=(BASE / "perf-origin").read_text().strip(),
+        files=fingerprint(),
+    )
+    p = BASE / "manifest.json"
+    if p.exists():
+        require(read(p) == record, "build changed, do not reuse an old deployment")
+    else:
+        write(p, record)
+    check_files()
+
+
+def check_files():
+    doc = read(BASE / "manifest.json")
+    require(doc["vericcl"] == PIN and doc["files"] == fingerprint(), "inconsistent code or binaries")
+    require(
+        "release 12.4" in command([CUDA / "bin/nvcc", "--version"])
+        and "4.1.5" in command([MPI / "bin/mpirun", "--version"]),
+        "toolchain mismatch",
+    )
+    for exe in RUNNERS:
+        linked = command(["ldd", exe])
+        require(
+            "not found" not in linked
+            and ("libnccl.so.2 => " + str(LIB) + "/") in linked
+            and ("libmpi.so" in linked)
+            and "libcudart.so.13" not in linked,
+            f"ldd mismatch for {exe}, inspect in this container",
+        )
+    return sha(BASE / "manifest.json")
+
+
+def stage(hosts):
+    controller()
+    check_files()
+    require(
+        hosts and len(set(hosts)) == len(hosts) and set(hosts) <= set(HOSTS[4][:-1]),
+        "stage gpu0/1/2 only",
+    )
+    archive = BASE / "stage.tar"
+    if not archive.exists():
+        part = archive.with_suffix(".partial")
+        command(["tar", "-C", BASE, "--exclude=__pycache__", "-cf", part, *TAR], timeout=900)
+        part.replace(archive)
+    checksum = sha(archive)
+    for host in hosts:
+        # Only read the pre-provisioned identity and management address until both match.
+        require(remote(host, ["cat", BASE / "identity"]) == host, "wrong remote marker")
+        net = json.loads(remote(host, ["ip", "-j", "-4", "addr", "show", "dev", "bond0"]))
+        require(addresses()[host] in {a["local"] for a in net[0]["addr_info"]}, "wrong destination")
+        pre = 'set -eu; cd /root/repair-a100; test "$(pwd -P)" = "$PWD"; test "$(id -u)" = 0; '
+        pre += 'test "$(stat -c %a .)" = 700; test "$(df -B1 --output=avail . | tail -1)" -gt 17179869184; '
+        pre += 'test "$(find . -mindepth 1 -maxdepth 1 ! -name identity -print -quit)" = ""'
+        remote(host, ["bash", "-c", pre])
+        copy_to(host, archive, archive)
+        install = (
+            "set -eu; umask 077; cd /root/repair-a100; "
+            'echo "' + checksum + '  stage.tar" | sha256sum -c -; '
+            "tar -xf stage.tar --keep-old-files; mkdir xml logs tmp cuda-cache"
+        )
+        remote(host, ["bash", "-c", install], timeout=900)
+        require(
+            worker(host, "site", "files", host) == sha(BASE / "manifest.json"), "stage verification"
+        )
+        print(host, "verified", flush=True)
+
+
+def inspect(host, full):
+    ip = identity(host)
+    require(shutil.disk_usage(BASE).free >= 12 * GIB, "insufficient worker disk")
+    rows = command(
+        [
+            "nvidia-smi",
+            "--query-gpu=index,name,memory.total,memory.used,utilization.gpu,driver_version,uuid",
+            "--format=csv,noheader,nounits",
+        ]
+    ).splitlines()
+    require(
+        len(rows) == 8 and os.getenv("CUDA_VISIBLE_DEVICES", "0,1,2,3,4,5,6,7") == "0,1,2,3,4,5,6,7",
+        "requires all eight GPUs allocated in ordinal order",
+    )
+    ids = []
+    for i, row in enumerate(rows):
+        index, name, total, mem, use, driver, uid = [x.strip() for x in row.split(",")]
+        require(
+            int(index) == i and "A100" in name and "SXM" in name and int(total) > 76000, "GPU mismatch"
+        )
+        require(int(mem) < 1024 and int(use) == 0, f"{host} GPU {i} busy")
+        ids.append(uid)
+    require(
+        not command(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"]),
+        f"{host} visible compute processes",
+    )
+    if not full:
+        return dict(ip=ip, ids=ids)
+    from vericcl.verification.online.remote import physical_cores
+
+    require(
+        Path("/proc/sys/kernel/random/boot_id").is_file() and physical_cores() >= 8,
+        "Linux CPU allocation",
+    )
+    topo = command(["nvidia-smi", "topo", "-m"])
+    gpu_rows = [
+        r.split()
+        for r in topo.splitlines()
+        if r.split() and r.split()[0] in {f"GPU{i}" for i in range(8)}
+    ]
+    require(
+        len(gpu_rows) == 8 and all(r[1:9].count("NV12") == 7 for r in gpu_rows),
+        "unexpected NVLink matrix",
+    )
+    for i in range(1, 5):
+        net = Path(f"/sys/class/net/bond{i}")
+        port = Path(f"/sys/class/infiniband/mlx5_bond_{i}/ports/1")
+        require(
+            (net / "speed").read_text().strip() == "200000"
+            and (net / "mtu").read_text().strip() == "1500"
+            and "802.3ad" in (net / "bonding/mode").read_text(),
+            f"bond{i} link configuration",
+        )
+        require(
+            (port / "state").read_text().strip() == "4: ACTIVE"
+            and (port / "link_layer").read_text().strip() == "Ethernet"
+            and "roce v2" in (port / "gid_attrs/types/3").read_text().lower()
+            and (port / "gid_attrs/ndevs/3").read_text().strip() == f"bond{i}"
+            and ipaddress.IPv6Address((port / "gids/3").read_text().strip()).ipv4_mapped is not None,
+            f"RoCEv2 / GID mismatch bond{i}",
+        )
+    with socket.socket() as s:
+        s.bind((ip, 39517))
+    return dict(
+        ip=ip, ids=ids, driver=driver, cores=physical_cores(), manifest=check_files(), topo=topo
+    )
+
+
+def ready(nodes, full=False):
+    controller()
+    hosts = HOSTS[nodes]
+    if not full:
+        # Let NVML's utilization sampling window clear after our last process exits.
+        time.sleep(1.2)
+    answers = parallel(lambda h: worker(h, "site", "inspect" if full else "idle", h), hosts)
+    require(len({u for d in answers.values() for u in d["ids"]}) == nodes * 8, "duplicate GPUs")
+    for host, d in answers.items():
+        require(d["ip"] == addresses()[host], "allocation mismatch")
+        if full:
+            require(d["manifest"] == sha(BASE / "manifest.json"), "inconsistent manifest")
+    return answers
+
+
+def mpi_test(nodes, info):
+    """Check rankfile placement over the exact MPI and container SSH route, without a CUDA call."""
+    from vericcl.verification.online.remote import unbound_rankfile
+
+    from .plan import Case, mapping
+
+    ips = addresses()
+    with tempfile.TemporaryDirectory(dir=BASE / "tmp") as d:
+        ranks = Path(d) / "ranks"
+        ranks.write_bytes(
+            unbound_rankfile(
+                mapping(Case("ag", nodes, 64)),
+                lambda ip: ip == ips[CONTROLLER],
+                {ips[h]: v["cores"] for h, v in info.items()},
+            )
+        )
+        lines = command(
+            [
+                MPI / "bin/mpirun",
+                "--rankfile",
+                ranks,
+                "--bind-to",
+                "none",
+                "-np",
+                8 * nodes,
+                "--timeout",
+                "90",
+                "--wdir",
+                SRC,
+                "-x",
+                "PYTHONPATH",
+                PY,
+                "-m",
+                "repair.site",
+                "placement",
+                nodes,
+            ],
+            timeout=120,
+        )
+        found = sorted(int(x.split()[1]) for x in lines.splitlines() if x.startswith("PLACED "))
+        require(found == list(range(8 * nodes)), "MPI placement receipt mismatch")
+
+
+if __name__ == "__main__":
+    action, *args = sys.argv[1:]
+    if action == "manifest":
+        manifest()
+    elif action == "stage":
+        stage(args)
+    elif action == "placement":
+        i = int(os.environ["OMPI_COMM_WORLD_RANK"])
+        identity(HOSTS[int(args[0])][i // 8])
+        require(int(os.environ["OMPI_COMM_WORLD_LOCAL_RANK"]) == i % 8, "MPI local rank")
+        print("PLACED", i)
+    elif action == "files":
+        identity(args[0])
+        print(json.dumps(check_files()))
+    else:
+        require(action in ("idle", "inspect"), "unknown site action")
+        print(json.dumps(inspect(args[0], action == "inspect")))

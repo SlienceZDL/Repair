@@ -1,0 +1,2 @@
+#!/bin/bash
+exec /usr/bin/ssh -p 17997 -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -o ForwardAgent=no "$@"
