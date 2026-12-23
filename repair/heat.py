@@ -14,6 +14,7 @@ from vericcl.verification.online import trace_format as fmt
 from vericcl.verification.online.trace_once import TraceContext, capture_once
 from vericcl.xml.trace_sidecar import build_v5_trace_sidecar
 
+from .binding import bind, captures, check_heat
 from .grid import grid
 from .plan import M, read, require, sha, write
 from .solve import restore, validate_measurement
@@ -201,17 +202,36 @@ def capture(root, bundle, inputs, repeat):
     return data
 
 
-def generate(dest, case, folder, buf, check):
-    require(case.mib == 64, "heatmaps require 64 MiB")
+def generate(dest, case, folder, buf, check, identity):
+    require(
+        case.mib == 64
+        and identity["case"] == case.name
+        and identity["size_bytes"] == 64 * M
+        and identity["trial"] == folder.name
+        and identity["buffer_bytes"] == buf * M
+        and identity["pair_sha"] == sha(folder / "pair.json")
+        and identity["model_sha"] == sha(folder / "model.json"),
+        "heatmaps require the exact timed 64 MiB pair",
+    )
     path = dest / "events" / case.name
     path.mkdir(exist_ok=True, parents=True)
+    bind(path / "binding.json", identity)
+    if (path / "audit.json").exists():
+        check_heat(dest, case, identity)
+        return
     out = dest / "热图" / f"{case.nodes}x8-{case.op.upper()}.csv"
     version = read(folder / "pair.json")["model"]
     cases = {}
-    series, summary = {}, {}
+    series = {}
     for side in ("initial", "final"):
         inputs, bundle, model = restore(folder, side, case, buf)
-        require(model.version == version, "model changes between sides")
+        require(
+            model.version == version == identity["model"]
+            and bundle.xml_sha256 == identity["xml"][side]
+            and sha(folder / (side + ".sidecar.json")) == identity["sidecar"][side]
+            and int(inputs.request_config["runtime"]["environment"]["NCCL_BUFFSIZE"]) == buf * M,
+            "wrong model, buffer, XML or sidecar",
+        )
         validate_measurement(bundle, model, case)
         cases[side] = (inputs, bundle)
         series["model_" + side] = modeled(bundle, inputs, model)
@@ -222,20 +242,18 @@ def generate(dest, case, folder, buf, check):
             inputs, bundle = cases[side]
             if not eventfile.exists():
                 check()
-                write(eventfile, capture(path, bundle, inputs, i))
+                observation = capture(path, bundle, inputs, i)
+                observation["binding_sha"] = sha(path / "binding.json")
+                write(eventfile, observation)
             item = read(eventfile)
             require(item["uuid"] == bundle.xml_sha256 and item["repeat"] == i, "stale capture")
+    summary = captures(path, identity)
     for side in cases:
-        runs = [read(path / f"{side}-{i}.json") for i in range(5)]
-        require(len({r["capture"] for r in runs}) == 5, "reused capture")
-        chosen = sorted(runs, key=lambda r: r["end_us"])[2]
-        series["measured_" + side] = chosen
-        summary[side] = dict(
-            times_us=[r["end_us"] for r in runs],
-            chosen=chosen["repeat"],
-            uncertainty_us=chosen["max_clock_error_us"],
-            uncertain_inter=chosen["uncertain_inter"],
-        )
+        series["measured_" + side] = read(path / f"{side}-{summary[side]['chosen']}.json")
     result = grid(out, case, series)
-    write(path / "audit.json", dict(**result, model=version, captures=summary, csv_sha=sha(out)))
+    bind(
+        path / "audit.json",
+        dict(**result, model=version, binding=identity, captures=summary, csv_sha=sha(out)),
+    )
+    check_heat(dest, case, identity)
     print(out, result, flush=True)

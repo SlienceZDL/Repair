@@ -132,12 +132,12 @@ def validate_measurement(bundle, model, case):
     )
 
 
-def solve(root, case, buf, tiles, pilot):
+def solve(root, case, buf, tiles, pilot, strategy="portfolio", width=0):
     """Only a fully sealed pair is eligible for the independent selection stage."""
     root.mkdir(parents=True, exist_ok=True)
     if (root / "pair.json").is_file():
-        return pair(root, case, buf, tiles, pilot)
-    paths = make_inputs(root / "input", case, buf, tiles, pilot)
+        return pair(root, case, buf, tiles, pilot, strategy, width)
+    paths = make_inputs(root / "input", case, buf, tiles, pilot, strategy, width)
     inputs = load_request(paths)
     run_id = "s" + uuid.uuid4().hex[:14]
     ctx = RunContext.create(
@@ -177,6 +177,8 @@ def solve(root, case, buf, tiles, pilot):
         case=case.name,
         buf=buf,
         tiles=tiles,
+        strategy=strategy,
+        width=width,
         pilot=pilot,
         run=str(ctx.root),
         rounds=flow.budgets.started_rounds,
@@ -243,15 +245,16 @@ def solve(root, case, buf, tiles, pilot):
     return meta
 
 
-def pair(root, case, buf, tiles, pilot):
+def pair(root, case, buf, tiles, pilot, strategy="portfolio", width=0):
     doc = read(root / "pair.json")
     require(
         (doc["revision"], doc["case"], doc["buf"], doc["tiles"], doc["pilot"])
         == (PIN, case.name, buf, tiles, pilot)
+        and (doc["strategy"], doc["width"]) == (strategy, width)
         and doc["model_sha"] == sha(root / "model.json"),
         "stale pair",
     )
-    for k, cfg in documents(case, buf, tiles, pilot).items():
+    for k, cfg in documents(case, buf, tiles, pilot, strategy, width).items():
         require(read(root / "input" / (k + ".json")) == cfg, f"conflicting {k} input")
     for side, item in doc["sides"].items():
         require(

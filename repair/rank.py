@@ -9,7 +9,7 @@ from .plan import BASE, BIN, CASES, HOSTS, NETWORK, M, environment, require, sha
 from .site import identity
 
 # warmup, iterations, validation
-MODES = {"check": (2, 3, 1), "race": (5, 10, 0), "report": (10, 20, 0)}
+MODES = {"check": (2, 3, 1), "race": (10, 20, 0), "report": (10, 20, 0)}
 
 
 def parameters(case, mode):

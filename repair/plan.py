@@ -20,7 +20,7 @@ HOSTS = {2: ("gpu1", "gpu2"), 4: ("gpu0", "gpu1", "gpu2", "gpu3")}
 OPS = {"ag": "allgather", "ar": "allreduce"}
 NETWORK = ",".join("mlx5_bond_" + str(i) for i in range(1, 5))
 FILES = ("topology", "atom", "sketch", "runtime")
-PROFILES = ("standard", "wide", "pilot")
+PROFILES = ("standard", "wide", "extended", "pilot")
 
 
 def require(test, message):
@@ -43,6 +43,22 @@ def write(path, payload):
     tmp = path.with_name("." + path.name + ".tmp")
     tmp.write_text(json.dumps(payload, allow_nan=False, indent=2, sort_keys=True) + "\n")
     tmp.replace(path)
+
+
+@dataclass(frozen=True)
+class Trial:
+    buf: int
+    tiles: int
+    strategy: str = "portfolio"
+    width: int = 0
+
+    @property
+    def name(self):
+        suffix = f"-{self.strategy}-c{self.width}" if self.width else ""
+        return f"b{self.buf}-k{self.tiles}{suffix}"
+
+    def args(self, profile):
+        return self.buf, self.tiles, profile == "pilot", self.strategy, self.width
 
 
 @dataclass(frozen=True)
@@ -78,11 +94,28 @@ class Case:
         require(profile in PROFILES, "unknown profile")
         # Each independent solve keeps the same buffer for both sides.
         if profile == "pilot":
-            return [(self.cap, 4)]
+            return [Trial(self.cap, 4)]
         buffers = (
             (self.cap,) if profile == "standard" else ((4, 2, 1) if self.op == "ag" else (16, 8, 4))
         )
-        return [(b, k) for b in buffers for k in (8, 4, 16)]
+        plan = [Trial(b, k) for b in buffers for k in (8, 4, 16)]
+        if profile == "standard":
+            return plan
+        # Keep separate workflows for the historical shapes. The portfolio
+        # alone may drop them before the external nccl-tests comparison.
+        strategy = "rail" if self.op == "ag" else "tree"
+        tiles = 8 if self.group == "ag-2x8" else 16
+        for width in (8, 4):
+            plan.append(Trial(self.cap, tiles, strategy, width))
+        if profile == "extended":
+            families = ("rail",) if self.op == "ag" else ("tree", "rail")
+            for b in buffers[:2]:
+                for family in families:
+                    for k, width in ((4, 4), (8, 4), (8, 8), (16, 4), (16, 8)):
+                        variant = Trial(b, k, family, width)
+                        if variant not in plan:
+                            plan.append(variant)
+        return plan
 
 
 CASES = {c.name: c for op in OPS for n in HOSTS for s in SIZES for c in [Case(op, n, s)]}
@@ -156,7 +189,7 @@ def environment(buf):
     )
 
 
-def documents(c, buf, tiles, pilot=False):
+def documents(c, buf, tiles, pilot=False, strategy="portfolio", width=0):
     require(buf in (1, 2, 4, 8, 16) and buf <= c.cap and tiles in (4, 8, 16), "trial")
     parts = tiles * (8 if c.op == "ar" else 1)
     piece = c.total // parts
@@ -164,6 +197,14 @@ def documents(c, buf, tiles, pilot=False):
     step = buf * M // 2
     passes = math.ceil(piece / step)
     channels = [2, 4] if tiles == 4 else [2, 4, 8]
+    if width:
+        require(
+            width in channels and strategy in (("rail",) if c.op == "ag" else ("rail", "tree")),
+            "fixed plan",
+        )
+        channels = [width]
+    else:
+        require(strategy == "portfolio", "missing width")
     coll = dict(operator=OPS[c.op], datatype="float32", inplace=True)
     if c.op == "ar":
         coll["reduction_op"] = "sum"
@@ -258,15 +299,15 @@ def documents(c, buf, tiles, pilot=False):
     )
     atom = dict(
         synthesis_method="hierarchy",
-        strategies=dict(symmetric_sketch="portfolio", shortest_paths=True),
+        strategies=dict(symmetric_sketch=strategy, shortest_paths=True),
         replication=dict(enabled=False),
     )
     return dict(topology=topology(c.nodes), sketch=sketch, runtime=runtime, atom=atom)
 
 
-def make_inputs(folder, c, buf, tiles, pilot=False):
+def make_inputs(folder, c, buf, tiles, pilot=False, strategy="portfolio", width=0):
     result = {}
-    for key, obj in documents(c, buf, tiles, pilot).items():
+    for key, obj in documents(c, buf, tiles, pilot, strategy, width).items():
         path = folder / (key + ".json")
         if path.exists():
             require(read(path) == obj, f"input changed: {path}")

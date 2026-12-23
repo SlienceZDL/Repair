@@ -66,7 +66,7 @@ def validate_ranks(hits, case, mode):
     )
 
 
-def evidence(root, case, side, buf, mode, digest):
+def evidence(root, case, side, buf, mode, digest, used=None):
     saved = read(root / "result.json")
     require(re.fullmatch("[a-f0-9]{32}", saved["token"]), "invalid receipt id")
     output = root / (saved["token"] + ".txt")
@@ -78,6 +78,9 @@ def evidence(root, case, side, buf, mode, digest):
         "stale benchmark",
     )
     validate_ranks(saved["ranks"], case, mode)
+    if used is not None:
+        require(saved["token"] not in used, "reused launch token")
+        used.add(saved["token"])
     return saved["values"]["algbw"]
 
 

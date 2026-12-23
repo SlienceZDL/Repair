@@ -116,7 +116,7 @@ source ./env.sh
 "$PY" -m repair.run plan --profile wide | wc -l
 ```
 
-输出应有 `216` 条计划。构建使用固定提交中的 `requirements-lock/python312.txt` 和 matplotlib 3.11.2。构建脚本还会跑单元测试、工作流启动检查和完整矩阵的 CPU 参数检查。启动检查在临时目录使用实际求解入口，确认由固定版 VeriCCL 写出有效请求，进入初始合成前即停止。后续统一使用 `$PY`，不能用默认 Python 3.9 或 3.10 替换，旧版本缺少 `hashlib.file_digest`。vericcl 通过固定目录的 PYTHONPATH 导入，不要求安装全局包。
+输出应有 `264` 条首轮计划。完整参数检查覆盖 `extended` 的 576 条，包含 wide 和 standard 的配置。构建使用固定提交中的 `requirements-lock/python312.txt` 和 matplotlib 3.11.2。构建脚本还会跑单元测试、工作流启动检查和完整矩阵的 CPU 参数检查。启动检查在临时目录使用实际求解入口，确认由固定版 VeriCCL 写出有效请求，进入初始合成前即停止。后续统一使用 `$PY`，不能用默认 Python 3.9 或 3.10 替换，旧版本缺少 `hashlib.file_digest`。vericcl 通过固定目录的 PYTHONPATH 导入，不要求安装全局包。
 
 - 默认 `PERF_SOURCE=build` 从 `/mnt/agtest/nccl-tests` 的 `b4300cc7` 导出源码至私有目录，使用 CUDA 12.4、MPI 4.1.5 和本次构建的头文件编译 v2.14.1 两个测试。这样可避免新版 NCCL 头文件引入旧库没有的接口。原目录不写入。若现场只保留了二进制，确认它们确实来自这一版本并兼容本次库后，首次构建改用 `PERF_SOURCE=existing bash build.sh`，脚本只复制已有测试。动态链接或运行失败时，使用可核实来源的原版本重新构建。
 - 默认使用 VeriCCL 自带 CPU 实现。若 gpu3 已有 `/usr/bin/g++-11`、CMake、GMP 开发文件，首次构建可运行 `BUILD_CPU=1 bash build.sh` 启用可选 C++20 加速。不要用默认 gcc 9.5 强行开启它。开始后保持构建一致。
@@ -134,6 +134,8 @@ done
 核对 libnccl.so.2 指向 `/root/repair-a100/rt/build/lib/`，MPI 指向 `/usr/local/mpi`，有动态 cudart 时为 CUDA 12，不能出现 `not found`。若环境中还有自定义 CUDA 路径，先查明来源。脚本不重写任何系统软链接。
 
 ## 1.5 单向分发和预检
+
+若曾部署旧版，核对 `manifest.json` 的 `kit` 与 `git -C /root/repair-a100/Repair rev-parse HEAD`，并用 `plan` 检查是否有新版 264 条计划。已分发旧版时不能只在控制端更新脚本。待实验完全停止且无活动资源，在各自容器内保留旧版独立目录并重新按本页部署，使用新会话。旧版单档选择结果不能混入新版曲线。
 
 ```bash
 source /root/repair-a100/Repair/env.sh

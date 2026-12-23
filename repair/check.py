@@ -42,8 +42,9 @@ def check():
     with tempfile.TemporaryDirectory() as tmp:
         check_startup(Path(tmp) / "entry")
         for c in CASES.values():
-            for b, k in c.trials("wide"):
-                paths = make_inputs(Path(tmp) / c.name / f"{b}-{k}", c, b, k)
+            for trial in c.trials("extended"):
+                b, k = trial.buf, trial.tiles
+                paths = make_inputs(Path(tmp) / c.name / trial.name, c, *trial.args("extended"))
                 inputs = load_request(paths)
                 sk = inputs.request_config["sketch"]
                 top = load_topology(inputs)
@@ -77,7 +78,7 @@ def check():
                     print(c.group, len(top.links), "directions", len(singles), "service keys")
                     done.add(c.group)
                 n += 1
-    require(n == 216, "incomplete matrix")
+    require(n == 576, "incomplete matrix")
     print(n, "validated configurations (CPU only)")
 
 

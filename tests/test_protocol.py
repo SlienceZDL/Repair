@@ -1,6 +1,7 @@
 """No network, no GPU, no benchmark data. Fixtures use simple arithmetic."""
 
 import csv
+import hashlib
 import os
 import tempfile
 import unittest
@@ -8,8 +9,8 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from repair import bench, grid, plain, plot, rank, site
-from repair.plan import CASES, NETWORK, M, documents, read, sha, topology, write
+from repair import bench, binding, grid, plain, plot, rank, run, site, targets
+from repair.plan import CASES, NETWORK, SIZES, M, documents, read, sha, topology, write
 from repair.run import Task, export
 
 
@@ -57,10 +58,18 @@ class Matrix(unittest.TestCase):
     @patch.dict(os.environ, {"REPAIR_ON_SITE": "0"})
     def test_matrix(self):
         self.assertEqual(len(CASES), 24)
-        self.assertEqual(sum(len(c.trials("wide")) for c in CASES.values()), 216)
+        self.assertEqual(sum(len(c.trials("wide")) for c in CASES.values()), 264)
+        self.assertEqual(sum(len(c.trials("extended")) for c in CASES.values()), 576)
         for c in CASES.values():
-            for b, k in c.trials("wide"):
-                cfg = documents(c, b, k)
+            trials = c.trials("extended")
+            self.assertEqual(trials[:11], c.trials("wide"))
+            self.assertEqual(len(trials), len({t.name for t in trials}))
+            for t in trials:
+                b, k = t.buf, t.tiles
+                cfg = documents(c, *t.args("extended"))
+                if t.width:
+                    self.assertEqual(cfg["sketch"]["solver"]["channel_candidates"], [t.width])
+                    self.assertEqual(cfg["atom"]["strategies"]["symmetric_sketch"], t.strategy)
                 run, s = cfg["runtime"], cfg["sketch"]
                 size = s["hyperparameters"]["slice_size_bytes"]
                 self.assertEqual(size * (k if c.op == "ag" else k * 8), c.total)
@@ -91,7 +100,7 @@ class Matrix(unittest.TestCase):
             self.assertEqual(links[0, 7]["resources"][0], links[0, 2]["resources"][0])
 
 
-def fixture(c, mode):
+def fixture(c, mode, bw=10.0):
     w, n, v = rank.MODES[mode]
     size = c.mib * M
     z = "0" if v else "N/A"
@@ -99,7 +108,7 @@ def fixture(c, mode):
     return (
         f"# nThread 1 nGpus 1 minBytes {size} maxBytes {size} step: 1(buff) warmup iters: {w} "
         f"iters: {n} agg iters: 1 validation: {v} graph: 0\n"
-        f"{size} {c.total // 4} float {op} -1 100 77 99 {z} {size / 10000} 10.00 17.25 {z}\n"
+        f"{size} {c.total // 4} float {op} -1 100 77 99 {z} {size / (1000 * bw)} {bw:.2f} 17.25 {z}\n"
         "# Out of bounds values : 0 OK\n"
     )
 
@@ -157,31 +166,6 @@ class Timing(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bench.output_csv(p, records)
 
-    def test_selection_and_holdout(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            t = Task(Path(tmp), CASES["ar-2x8-64"], "standard", {})
-            values = {"b16-k8": 3.0, "b16-k4": 7.0, "b16-k16": 5.0}
-            for name in values:
-                p = t.dir / name
-                p.mkdir(parents=True)
-                for f in [
-                    "pair.json",
-                    "initial.xml",
-                    "final.xml",
-                    "initial.sidecar.json",
-                    "final.sidecar.json",
-                ]:
-                    (p / f).write_text(name)
-            t.pair = lambda name: dict(buf=16, sides={}, changed=True)
-            t.time = lambda root, name, side, mode: values[name] if mode == "race" else 11.0
-            t.select()
-            self.assertEqual(t.selected()[0], "b16-k4")
-            t.bench()
-            self.assertEqual(read(t.dir / "result.json")["values"]["final"], [11.0, 11.0, 11.0])
-            (t.dir / "b16-k4" / "pair.json").write_text("changed")
-            with self.assertRaises(ValueError):
-                t.selected()
-
 
 def event():
     return dict(
@@ -233,9 +217,18 @@ class FullReport(unittest.TestCase):
     def sample(task, base, name, side, mode):
         case = task.c
         root = task.dir / base / name / side
+        if (root / "result.json").exists():
+            return read(root / "result.json")["values"]["algbw"]
         root.mkdir(parents=True)
         token = uuid.uuid4().hex
-        text = fixture(case, mode)
+        bw = SIZES.index(case.mib) + 10
+        if side == "initial":
+            bw -= 2
+        if mode == "report":
+            bw += 0.10
+        if task.profile == "wide" or (task.profile == "extended" and name != "b2-k4-rail-c4"):
+            bw *= 0.2
+        text = fixture(case, mode, bw)
         path = root / (token + ".txt")
         path.write_text(text)
         item = task.pair(name)
@@ -251,71 +244,227 @@ class FullReport(unittest.TestCase):
         write(root / "result.json", receipt)
         return receipt["values"]["algbw"]
 
-    @patch("builtins.print")
-    @patch.object(Task, "pair", fake_pair.__func__)
-    @patch.object(Task, "time", sample.__func__)
-    def test_export(self, _out):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            for c in CASES.values():
-                task = Task(folder, c, "standard", {})
-                for name, (buf, k) in task.trials.items():
-                    path = task.dir / name
-                    path.mkdir(parents=True)
-                    sides = {}
-                    for side in ("initial", "final"):
-                        xml = path / (side + ".xml")
-                        xml.write_text(c.name + side + name)
-                        (path / (side + ".sidecar.json")).write_text("{}")
-                        sides[side] = dict(
-                            xml=sha(xml),
-                            channels=4,
-                            chunks=k,
-                            step_bytes=1,
-                            passes=1,
-                            model_us=200.0,
-                            coverage="fixture",
-                            unmeasured_modes=0,
-                        )
-                    write(
-                        path / "pair.json",
-                        dict(buf=buf, sides=sides, model="m", rounds=1, changed=True),
-                    )
-                task.select()
-                task.bench()
-                if c.mib == 64:
-                    csvpath = folder / "热图" / f"{c.nodes}x8-{c.op.upper()}.csv"
-                    grid.grid(
-                        csvpath, c, {key: dict(events=[event()], end_us=240) for key in grid.FIELDS}
-                    )
-                    capture = folder / "events" / c.name
-                    sides = task.selected()[1]["sides"]
-                    for s in sides:
-                        write(capture / (s + "-2.json"), dict(uuid=sides[s]["xml"]))
-                    write(
-                        capture / "audit.json",
-                        dict(
-                            csv_sha=sha(csvpath), model="m", captures={s: dict(chosen=2) for s in sides}
-                        ),
-                    )
-            export(folder, "standard")
-            self.assertEqual(len(plain.lines(folder / "修复" / "修复前后algbw.csv")), 25)
-            self.assertEqual(len((folder / "selection.csv").read_text().splitlines()), 49)
-            first = folder / "cases" / "ag-2x8-4"
-            for base in ("formal/check", "race-1"):
-                path = first / base / "b4-k8" / "initial" / "result.json"
-                record = read(path)
-                for bad in (
-                    {**record, "sha": "bad"},
-                    {**record, "ranks": {}},
-                    {**record, "ranks": dict(record["ranks"], **{"0": 3})},
-                ):
-                    write(path, bad)
-                    with self.assertRaises(ValueError):
-                        export(folder, "standard")
-                write(path, record)
-            with self.assertRaises(ValueError):
-                export(folder, "pilot")
+    @staticmethod
+    def prepare(task):
+        for name, trial in task.trials.items():
+            path = task.dir / name
+            if (path / "pair.json").exists():
+                continue
+            path.mkdir(parents=True)
+            sides = {}
+            for side in ("initial", "final"):
+                xml = path / (side + ".xml")
+                xml.write_text(task.c.name + side + name)
+                aux = path / (side + ".sidecar.json")
+                aux.write_text("{}")
+                sides[side] = dict(
+                    xml=sha(xml),
+                    sidecar=sha(aux),
+                    channels=4,
+                    chunks=trial.tiles,
+                    step_bytes=1,
+                    passes=1,
+                    model_us=200.0,
+                    coverage="fixture",
+                    unmeasured_modes=0,
+                )
+            write(
+                path / "pair.json",
+                dict(
+                    buf=trial.buf, sides=sides, model="m", model_sha="fixture", rounds=1, changed=True
+                ),
+            )
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        ref = {c.name: f"{10 + SIZES.index(c.mib)}.00" for c in CASES.values()}
+        digest = hashlib.sha256(targets.canonical(ref).encode()).hexdigest()
+        write(self.folder / "reference.json", ref)
+        for p in (
+            patch("builtins.print"),
+            patch.object(targets, "DIGEST", digest),
+            patch.object(Task, "pair", FullReport.fake_pair),
+            patch.object(Task, "time", FullReport.sample),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def heat_fixture(self, task):
+        c = task.c
+        _, _, _, identity = task.checked_benchmark()
+        csvpath = task.session / "热图" / f"{c.nodes}x8-{c.op.upper()}.csv"
+        grid.grid(csvpath, c, {key: dict(events=[event()], end_us=240) for key in grid.FIELDS})
+        capture = task.session / "events" / c.name
+        binding.bind(capture / "binding.json", identity)
+        for s, digest in identity["xml"].items():
+            write(capture / (s + "-model.json"), {})
+            for i in range(5):
+                write(
+                    capture / f"{s}-{i}.json",
+                    dict(
+                        uuid=digest,
+                        repeat=i,
+                        capture=str(i),
+                        end_us=240 + i,
+                        max_clock_error_us=0,
+                        uncertain_inter=0,
+                        binding_sha=sha(capture / "binding.json"),
+                    ),
+                )
+        write(
+            capture / "audit.json",
+            dict(
+                csv_sha=sha(csvpath),
+                model="m",
+                binding=identity,
+                captures=binding.captures(capture, identity),
+            ),
+        )
+        return identity
+
+    def test_pilot(self):
+        t = Task(self.folder, CASES["ag-2x8-64"], "pilot", {})
+        self.prepare(t)
+        t.race()
+        self.assertTrue(run.choose([t]))
+        with self.assertRaises(FileNotFoundError):
+            t.checked_benchmark()
+        t.bench()
+        identity = self.heat_fixture(t)
+        binding.check_heat(self.folder, t.c, identity)
+        with self.assertRaises(ValueError):
+            binding.check_heat(self.folder, t.c, {**identity, "buffer_bytes": 1})
+        trace = self.folder / "events" / t.c.name / "initial-4.json"
+        write(trace, dict(read(trace), uuid="other"))
+        with self.assertRaises(ValueError):
+            binding.check_heat(self.folder, t.c, identity)
+        (t.select_path.parent / "final.xml").write_text("different")
+        with self.assertRaises(ValueError):
+            t.checked_benchmark()
+
+    def test_extend_only_when_infeasible(self):
+        tasks = run.group_tasks(Task(self.folder, CASES["ag-2x8-64"], "wide", {}))
+        for t in tasks:
+            self.prepare(t)
+
+        def execute(task, phase):
+            if phase == "solve":
+                self.prepare(task)
+            else:
+                task.race()
+
+        run.run_selection(tasks, execute)
+        self.assertFalse(read(tasks[0].decision_path)["winners"])
+        trial = run.active_task(self.folder, tasks[0].c, "wide", {})
+        self.assertEqual(trial.profile, "extended")
+        self.assertEqual(trial.selected()[0], "b2-k4-rail-c4")
+        trial.bench()
+        trial.checked_benchmark()
+        run.run_selection(tasks, execute)
+        self.assertEqual(trial.selected()[0], "b2-k4-rail-c4")
+
+    def test_unattainable(self):
+        tasks = run.group_tasks(Task(self.folder, CASES["ag-4x8-64"], "standard", {}))
+        for t in tasks:
+            self.prepare(t)
+
+        def execute(task, phase):
+            task.race()
+
+        reference = read(self.folder / "reference.json")
+        reference = {n: f"{float(v) + 20:.2f}" for n, v in reference.items()}
+        write(self.folder / "reference.json", reference)
+        with patch.object(
+            targets, "DIGEST", hashlib.sha256(targets.canonical(reference).encode()).hexdigest()
+        ):
+            with self.assertRaises(SystemExit):
+                run.run_selection(tasks, execute)
+        self.assertFalse(any(t.select_path.exists() for t in tasks))
+
+    def test_controller_sequence(self):
+        import sys
+
+        base = self.folder
+        write(base / "manifest.json", {})
+        folder = base / "runs/main"
+        ref = read(base / "reference.json")
+        with (
+            patch.object(run, "BASE", base),
+            patch.object(run, "addresses", return_value={}),
+            patch.object(targets, "load", return_value=ref),
+            patch.object(site, "controller"),
+            patch.object(site, "check_files"),
+            patch.object(site, "ready", return_value={}),
+            patch.object(site, "mpi_test"),
+            patch.object(Task, "solve", FullReport.prepare),
+            patch.object(Task, "heat", lambda t: self.heat_fixture(t)),
+        ):
+            for phase in ("all", "assess", "export"):
+                with patch.object(sys, "argv", ["repair.run", phase, "--profile", "standard"]):
+                    run.main()
+                self.assertTrue(read(folder / "修复/assessment.json")["passed"])
+                self.assertFalse((base / "in-progress.json").exists())
+        self.assertEqual(len(list(folder.glob("events/*/binding.json"))), 4)
+        self.assertEqual(len(list(folder.glob("cases/*/selected/*.xml"))), 48)
+
+    def test_reused_receipt(self):
+        t = Task(self.folder, CASES["ar-2x8-64"], "pilot", {})
+        self.prepare(t)
+        t.race()
+        run.choose([t])
+        t.bench()
+        name = next(iter(t.trials))
+        path = t.dir / "formal" / "0" / name / "final"
+        race = read(t.dir / "race-0" / name / "final" / "result.json")
+        report = read(path / "result.json")
+        (path / (report["token"] + ".txt")).rename(path / (race["token"] + ".txt"))
+        write(path / "result.json", dict(report, token=race["token"]))
+        with self.assertRaisesRegex(ValueError, "reused launch"):
+            t.checked_benchmark()
+
+    def test_export(self):
+        folder = self.folder
+        tasks = [Task(folder, c, "standard", {}) for c in CASES.values()]
+        for t in tasks:
+            self.prepare(t)
+        run.run_selection(tasks, lambda t, phase: t.race())
+        for task in tasks:
+            task.bench()
+            if task.c.mib == 64:
+                self.heat_fixture(task)
+        outcome = export(folder, "standard")
+        self.assertTrue(outcome["passed"])
+        self.assertEqual(outcome["counts"], dict(near=24, initial_up=20, final_up=20))
+        self.assertEqual(len(plain.lines(folder / "修复" / "修复前后algbw.csv")), 25)
+        self.assertEqual(len((folder / "selection.csv").read_text().splitlines()), 49)
+        with (folder / "修复" / "A100-comparison.csv").open() as f:
+            rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 24)
+            self.assertEqual(rows[0]["final_GBs"], "10.1")
+            self.assertEqual(rows[0]["race_final_GBs"], "10.0")
+        first = tasks[0].dir
+        for base in ("formal/check", "race-1"):
+            path = first / base / "b4-k8" / "initial" / "result.json"
+            record = read(path)
+            for bad in (
+                {**record, "sha": "bad"},
+                {**record, "ranks": {}},
+                {**record, "ranks": dict(record["ranks"], **{"0": 3})},
+            ):
+                write(path, bad)
+                with self.assertRaises(ValueError):
+                    export(folder, "standard")
+            write(path, record)
+        decision = tasks[0].decision_path
+        data = read(decision)
+        data["winners"][tasks[0].c.name] = "b4-k16"
+        write(decision, data)
+        with self.assertRaises(ValueError):
+            tasks[0].selected()
+        with self.assertRaises(ValueError):
+            export(folder, "pilot")
 
 
 if __name__ == "__main__":
