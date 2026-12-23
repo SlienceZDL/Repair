@@ -8,9 +8,49 @@ import uuid
 from pathlib import Path
 from unittest.mock import patch
 
-from repair import bench, grid, plain, plot, rank
+from repair import bench, grid, plain, plot, rank, site
 from repair.plan import CASES, NETWORK, M, documents, read, sha, topology, write
 from repair.run import Task, export
+
+
+class Site(unittest.TestCase):
+    def test_linkage(self):
+        expected = (
+            f"libnccl.so.2 => {site.LIB}/libnccl.so.2\nlibmpi.so.40 => {site.MPI}/lib/libmpi.so.40"
+        )
+        site.verify_linkage("fixture", expected)
+        for bad in (
+            expected.replace(str(site.MPI), "/usr"),
+            expected.replace(str(site.LIB), "/lib"),
+            expected + "\nlibcuda.so => not found",
+            expected + "\nlibcudart.so.13",
+        ):
+            with self.assertRaises(ValueError):
+                site.verify_linkage("fixture", bad)
+
+    @patch.object(site, "command", return_value='[{"addr_info":[{"local":"192.0.2.1"}]}]')
+    def test_gid(self, command):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for key, value in {
+                "speed": "200000",
+                "mtu": "1500",
+                "bonding/mode": "802.3ad 4",
+                "state": "4: ACTIVE",
+                "link_layer": "Ethernet",
+                "gids/3": "::ffff:c000:201",
+                "gid_attrs/ndevs/3": "bond1",
+                "gid_attrs/types/3": "RoCE v2",
+            }.items():
+                file = root / key
+                file.parent.mkdir(exist_ok=True, parents=True)
+                file.write_text(value + "\n")
+            site.verify_bond(1, root, root)
+            self.assertEqual(command.call_args.args[0][-1], "bond1")
+            for value in ("::ffff:c000:202", "::0"):
+                (root / "gids/3").write_text(value)
+                with self.assertRaises(ValueError):
+                    site.verify_bond(1, root, root)
 
 
 class Matrix(unittest.TestCase):

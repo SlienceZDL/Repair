@@ -107,6 +107,12 @@ def controller():
     )
     require(command(["git", "-C", SRC, "rev-parse", "HEAD"]) == PIN, "wrong VeriCCL version")
     command(["git", "-C", SRC, "diff", "--exit-code", "HEAD", "--"])
+    command(["git", "-C", KIT, "diff", "--exit-code", "HEAD", "--"])
+    if (BASE / "manifest.json").is_file():
+        require(
+            read(BASE / "manifest.json")["kit"] == command(["git", "-C", KIT, "rev-parse", "HEAD"]),
+            "deployment commit changed",
+        )
     require(shutil.disk_usage(BASE).free >= 32 * GIB, "less than 32 GiB free on controller")
 
 
@@ -173,6 +179,19 @@ def manifest():
     check_files()
 
 
+def verify_linkage(exe, linked):
+    require(
+        "not found" not in linked
+        and ("libnccl.so.2 => " + str(LIB) + "/") in linked
+        and any(
+            line.strip().startswith("libmpi.so") and f" => {MPI}/" in line
+            for line in linked.splitlines()
+        )
+        and "libcudart.so.13" not in linked,
+        f"ldd mismatch for {exe}, inspect in this container",
+    )
+
+
 def check_files():
     doc = read(BASE / "manifest.json")
     require(doc["vericcl"] == PIN and doc["files"] == fingerprint(), "inconsistent code or binaries")
@@ -183,13 +202,7 @@ def check_files():
     )
     for exe in RUNNERS:
         linked = command(["ldd", exe])
-        require(
-            "not found" not in linked
-            and ("libnccl.so.2 => " + str(LIB) + "/") in linked
-            and ("libmpi.so" in linked)
-            and "libcudart.so.13" not in linked,
-            f"ldd mismatch for {exe}, inspect in this container",
-        )
+        verify_linkage(exe, linked)
     return sha(BASE / "manifest.json")
 
 
@@ -226,6 +239,26 @@ def stage(hosts):
             worker(host, "site", "files", host) == sha(BASE / "manifest.json"), "stage verification"
         )
         print(host, "verified", flush=True)
+
+
+def verify_bond(i, net, port):
+    require(
+        (net / "speed").read_text().strip() == "200000"
+        and (net / "mtu").read_text().strip() == "1500"
+        and "802.3ad" in (net / "bonding/mode").read_text(),
+        f"bond{i} link configuration",
+    )
+    addresses_v4 = json.loads(command(["ip", "-j", "-4", "addr", "show", "dev", f"bond{i}"]))
+    mapped = ipaddress.IPv6Address((port / "gids/3").read_text().strip()).ipv4_mapped
+    require(
+        (port / "state").read_text().strip() == "4: ACTIVE"
+        and (port / "link_layer").read_text().strip() == "Ethernet"
+        and "roce v2" in (port / "gid_attrs/types/3").read_text().lower()
+        and (port / "gid_attrs/ndevs/3").read_text().strip() == f"bond{i}"
+        and mapped is not None
+        and str(mapped) in {a["local"] for a in addresses_v4[0]["addr_info"]},
+        f"RoCEv2 / GID mismatch bond{i}",
+    )
 
 
 def inspect(host, full):
@@ -275,20 +308,7 @@ def inspect(host, full):
     for i in range(1, 5):
         net = Path(f"/sys/class/net/bond{i}")
         port = Path(f"/sys/class/infiniband/mlx5_bond_{i}/ports/1")
-        require(
-            (net / "speed").read_text().strip() == "200000"
-            and (net / "mtu").read_text().strip() == "1500"
-            and "802.3ad" in (net / "bonding/mode").read_text(),
-            f"bond{i} link configuration",
-        )
-        require(
-            (port / "state").read_text().strip() == "4: ACTIVE"
-            and (port / "link_layer").read_text().strip() == "Ethernet"
-            and "roce v2" in (port / "gid_attrs/types/3").read_text().lower()
-            and (port / "gid_attrs/ndevs/3").read_text().strip() == f"bond{i}"
-            and ipaddress.IPv6Address((port / "gids/3").read_text().strip()).ipv4_mapped is not None,
-            f"RoCEv2 / GID mismatch bond{i}",
-        )
+        verify_bond(i, net, port)
     with socket.socket() as s:
         s.bind((ip, 39517))
     return dict(

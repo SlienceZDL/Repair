@@ -31,6 +31,7 @@ ip -4 address show dev bond0
 ulimit -l
 ls -l /dev/infiniband
 for i in 1 2 3 4; do
+  ip -4 address show dev bond"$i"
   p=/sys/class/infiniband/mlx5_bond_$i/ports/1
   cat "$p"/{state,link_layer,rate,gids/3,gid_attrs/types/3,gid_attrs/ndevs/3}
   cat /sys/class/net/bond"$i"/{speed,mtu,bonding/mode,bonding/slaves}
@@ -38,7 +39,7 @@ for i in 1 2 3 4; do
 done
 ```
 
-检查容器的 GPU、RDMA 设备及 memlock 配额是否已授权且满足作业需要，核对不同节点的 GID 可互通。`/sys/class/net/bondX/speed` 应为 `200000`，RDMA 端口 `rate` 可能仅报单口 100G。确认没有会干扰实验的 `/etc/nccl.conf`、`~/.nccl.conf` 或登录脚本预置。若有冲突，保留现场并暂停。请勿直接修改这些文件。若 GPU 被分配给他人，即使空闲检测通过也不能运行。
+检查容器的 GPU、RDMA 设备及 memlock 配额是否已授权且满足作业需要，核对 GID 3 映射的 IPv4 地址属于对应的 bond，确认不同节点的 GID 可互通。`/sys/class/net/bondX/speed` 应为 `200000`，RDMA 端口 `rate` 可能仅报单口 100G。确认没有会干扰实验的 `/etc/nccl.conf`、`~/.nccl.conf` 或登录脚本预置。若有冲突，保留现场并暂停。请勿直接修改这些文件。若 GPU 被分配给他人，即使空闲检测通过也不能运行。
 
 控制端至少保留 32 GiB、分发前工作端至少 16 GiB、运行时工作端至少 12 GiB。它们是脚本的停止阈值。完整批次的轨迹、逐次探测和审计文件可能远大于阈值。建议先为控制端留出至少 100 GiB，用试跑的 `du` 增量估算正式批次并预留余量。任何阶段磁盘低于阈值都应停止新任务。
 
