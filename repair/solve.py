@@ -14,7 +14,6 @@ from vericcl.planner.parameters import bind_artifact_partition
 from vericcl.topology import load_topology
 from vericcl.verification.online.directed import check_binding
 from vericcl.verification.online.trace_causality import validate_trace_causality
-from vericcl.workflow_state import plain
 from vericcl.workflow_v5 import PrimaryWorkflow
 from vericcl.xml.lower import LoweringContext
 from vericcl.xml.parser import check_xml_bundle
@@ -144,7 +143,6 @@ def solve(root, case, buf, tiles, pilot):
     ctx = RunContext.create(
         root, "solve", run_id, input_files={n + ".json": p for n, p in paths.items()}
     )
-    ctx.write_json("effective-request.json", plain(inputs.request_config))
     print("VeriCCL", ctx.root, flush=True)
     flow = Observation(inputs, ctx)
     result = flow.run()

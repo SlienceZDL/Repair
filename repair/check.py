@@ -6,6 +6,29 @@ from pathlib import Path
 from .plan import CASES, M, make_inputs, require
 
 
+def check_startup(root):
+    """Run the exact wrapper and pinned workflow up to the start of synthesis."""
+    from unittest.mock import patch
+
+    from .solve import Observation, solve
+
+    class StartupComplete(Exception):
+        pass
+
+    def stop_before_synthesis(flow):
+        require((flow.context.root / "effective-request.json").is_file(), "missing workflow input")
+        require(not flow.context.active_jobs, "unexpected jobs during startup")
+        raise StartupComplete
+
+    with patch.object(Observation, "initial_candidates", stop_before_synthesis):
+        try:
+            solve(root, CASES["ag-2x8-64"], 4, 4, True)
+        except StartupComplete:
+            print("Workflow initialization OK (stopped before synthesis)")
+            return
+    raise RuntimeError("missing initial synthesis stage")
+
+
 def check():
     from vericcl.execution.budget import StandaloneLease
     from vericcl.input.loader import load_request
@@ -17,6 +40,7 @@ def check():
     n = 0
     done = set()
     with tempfile.TemporaryDirectory() as tmp:
+        check_startup(Path(tmp) / "entry")
         for c in CASES.values():
             for b, k in c.trials("wide"):
                 paths = make_inputs(Path(tmp) / c.name / f"{b}-{k}", c, b, k)
