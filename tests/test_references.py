@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from repair import bench, plot, targets
-from repair.plan import CASES, write
+from repair.plan import CASES, SIZES, M, write
 
 ROOT = targets.BUNDLED.parent
 
@@ -40,8 +40,10 @@ class ReferenceFiles(unittest.TestCase):
         with (ROOT / "修复" / "修复前后algbw.csv").open(newline="") as source:
             data = list(csv.reader(source))
         self.assertEqual(data[0], bench.HEADER)
-        self.assertEqual(len(data), 25)
-        self.assertEqual({row[0] for row in data[1:]}, {"ag-2x8", "ag-2x4", "ar-2x8", "ar-2x4"})
+        self.assertEqual(
+            [row[:2] for row in data[1:]],
+            [[group, str(size * M)] for group in ("ag-2x8", "ar-2x8") for size in SIZES],
+        )
         for op in ("AG", "AR"):
             src = ROOT / "热图" / f"2x8-{op}.csv"
             links, cut, *_ = plot.load(src)
