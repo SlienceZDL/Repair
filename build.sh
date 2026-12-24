@@ -15,7 +15,7 @@ fi
 UV=$BASE/uvtool/bin/uv
 if [[ ! -x "$PY" ]]; then
     "$UV" python install 3.12 --no-bin
-    "$UV" venv --managed-python --python 3.12 "$BASE/env"
+    "$UV" venv --python 3.12 "$BASE/env"
 fi
 "$UV" pip install --python "$PY" -r requirements-lock/python312.txt matplotlib==3.11.2
 "$UV" pip check --python "$PY"
