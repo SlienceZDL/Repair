@@ -6,7 +6,7 @@
 
 以 `A100-Algbw.md` 四张表中名为 `VeriCCL algbw` 的一列为参考，单位 GB/s。读取算子、节点规模和数值化的 size，排除其他通信库及三列比值。四组各六档，顺序为 4、16、64、256、1024、2048 MiB。参考表是历史汇总值，只有这个表无法重建原始重复样本。新实验独立计时。
 
-首次使用按 [运行教程](run.md) 导入参考列。`targets.py` 将四行数据按组和 size 规范化为两位小数，核对整个表的 SHA-256。参考文件留在本机，仓库只保存摘要。gpu3 将核验过的 24 个数写到 `$BASE/a100-reference.json`，并在会话目录保留 `reference.json`。其他节点运行 XML 无需参考数据。合成、链路校准、模型拟合、局部修复和计时均不读取这些数来修改性能数据。
+gpu3 从仓库的 [A100-Algbw.md](../references/A100-Algbw.md) 自动提取 24 个参考值。`targets.py` 按组和 size 规范化至两位小数，核对参考列的 SHA-256。正式会话在 `reference.json` 冻结本次使用的数值。其他节点不需要参考数据。历史 CSV 和 PDF 只用于核对格式与排版。参考值仅参与选优和验收，不参与代价模型拟合或修改计时。
 
 | 检查 | 选优与验收使用相同规则 | 全表通过数 |
 |---|---|---:|
@@ -83,7 +83,7 @@ cat "$D/修复/A100-comparison.csv"
 如需带回带宽表，只按[手动分页流程](run.md)复制获准的 CSV 明文。核对规范化摘要后，在本地 Repair 根目录运行以下命令。它只需要 Python 3.12 标准库。
 
 ```bash
-python3.12 -m repair.compare /path/to/A100-Algbw.md ./修复/修复前后algbw.csv
+python3.12 -m repair.compare references/A100-Algbw.md ./修复/修复前后algbw.csv
 ```
 
 此步骤复核五列表的格式、比值、组序、参考偏差和两条曲线。服务器内运行的 `export` 另查原始计时、XML 身份和热图轨迹。

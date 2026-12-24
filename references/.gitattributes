@@ -1,0 +1,6 @@
+# Preserve the six reference files byte for byte, including the original CSV endings.
+A100-Algbw.md -text
+*.csv -text whitespace=cr-at-eol
+修复/*.csv -whitespace
+*.pdf binary
+SHA256SUMS text eol=lf

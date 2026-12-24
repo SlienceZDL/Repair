@@ -135,7 +135,7 @@ done
 
 ## 1.5 单向分发和预检
 
-若曾部署旧版，核对 `manifest.json` 的 `kit` 与 `git -C /root/repair-a100/Repair rev-parse HEAD`，并用 `plan` 检查是否有新版 264 条计划。已分发旧版时不能只在控制端更新脚本。待实验完全停止且无活动资源，在各自容器内保留旧版独立目录并重新按本页部署，使用新会话。旧版单档选择结果不能混入新版曲线。
+若曾部署旧版，核对 `manifest.json` 的 `kit` 与 `git -C /root/repair-a100/Repair rev-parse HEAD`，并检查 `references/A100-Algbw.md` 和 `references/SHA256SUMS` 是否存在。已分发旧版时不能只在控制端更新脚本。待实验完全停止且无活动资源，在各自容器内保留旧版独立目录并重新按本页部署，使用新会话。旧版单档选择结果不能混入新版曲线。
 
 ```bash
 source /root/repair-a100/Repair/env.sh

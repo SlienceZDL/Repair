@@ -30,25 +30,18 @@ cd "$BASE/Repair"
 
 重点核对 `rounds`、`stop`、`failures`、逐次校准的缺项、`changed`、两侧 XML 的 SHA-256、时钟误差和计时波动。试跑质量不合格时不要进入正式批次。首次四机作业建议对 `ar-4x8-64` 重复上述 pilot，另用 `--session smoke4`。试跑不生成正式 24 行表。
 
-## 2.2 导入参考列并选定搜索范围
+## 2.2 核对参考列并选定搜索范围
 
-正式运行前，先把 `A100-Algbw.md` 的 VeriCCL 列导入 gpu3。pilot 不需要这一步。已有预生成的 `Repair-A100-reference.txt` 时，直接在 gpu3 的授权容器 Bash 里粘贴该文件的全部明文。若要重新生成，在**保存原表的本地电脑**上打开本地 Repair 仓库根目录，执行下列命令，将示例路径替换为本地文件位置。只使用 Python 3.12 标准库，以下命令任选一条。
-
-```bash
-python3.12 -m repair.targets prepare /path/to/A100-Algbw.md
-# 本机使用 uv 管理 Python 时，也可以只执行下面这条
-uv run --no-project --python 3.12 python -m repair.targets prepare /path/to/A100-Algbw.md
-```
-
-将完整输出从 `source` 到最后一行 `A100_INPUT` 一并粘贴到 gpu3 容器的 Bash，最后按回车。这里是从本地向容器输入核准的参考数。无需把整份表放到服务器，也不从服务器取文件。随后在 gpu3 运行以下核对命令。
+在 gpu3 上，程序自动读取仓库内的 [A100-Algbw.md](../references/A100-Algbw.md)。无需另行导入。首次运行时可用下面的命令核对[六份参考文件](../references/README.md)和候选计划。
 
 ```bash
 source /root/repair-a100/Repair/env.sh
+(cd references && sha256sum -c SHA256SUMS)
 "$PY" -m repair.targets check
 "$PY" -m repair.run plan --profile wide --case ag-2x8-64
 ```
 
-第一条 Python 命令应显示 `24 A100 reference points verified`，下一条列出 11 组候选。参考列一旦变动，程序会拒绝旧摘要下的新数值。按 [联合选优与验收](selection.md) 预先固定 5% 容差、两列严格递增和候选集合。
+第一条 Python 命令应显示 `24 A100 reference points verified`，下一条列出 11 组候选。程序核对参考列的摘要。若以前手动导入过 `$BASE/a100-reference.json`，还会检查旧值是否与仓库一致。出现冲突时先核实文件和部署版本，不要覆盖原始数据。按 [联合选优与验收](selection.md) 预先固定 5% 容差、两列严格递增和候选集合。
 
 | profile | 每个 workload 的独立工作流 | 全矩阵 | 用途 |
 |---|---:|---:|---|

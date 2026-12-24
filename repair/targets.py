@@ -1,4 +1,4 @@
-"""Extract exactly the requested VeriCCL column locally. Store it only on gpu3."""
+"""Read the pinned VeriCCL column from the bundled A100 benchmark table."""
 
 import argparse
 import hashlib
@@ -10,6 +10,7 @@ from pathlib import Path
 from .plan import BASE, CASES, SIZES, read, require, write
 
 GROUPS = tuple(dict.fromkeys(c.group for c in CASES.values()))
+BUNDLED = Path(__file__).resolve().parents[1] / "references" / "A100-Algbw.md"
 REFERENCE = BASE / "a100-reference.json"
 DIGEST = "b55e083db2620a90cac1da568d5c7d355a5e50e2e44f1547e9b71cd6a844795a"
 LIMIT_PCT = 5
@@ -93,9 +94,11 @@ def decode(text):
 
 
 def load():
-    require(REFERENCE.is_file(), "prepare and install the A100 reference first (docs/run.md)")
-    data = read(REFERENCE)
+    require(BUNDLED.is_file(), f"missing repository reference: {BUNDLED}")
+    data = extract(BUNDLED.read_text(encoding="utf-8-sig"))
     verified(data)
+    if REFERENCE.exists():
+        require(read(REFERENCE) == data, "installed reference differs from the repository table")
     return data
 
 
@@ -117,13 +120,13 @@ def main():
     from .site import controller
 
     controller()
+    source = load()
     if args.action == "install":
         data = decode(sys.stdin.read())
-        if REFERENCE.exists():
-            require(load() == data, "different installed reference")
-        else:
+        require(source == data, "different installed reference")
+        if not REFERENCE.exists():
             write(REFERENCE, data)
-    print(len(load()), "A100 reference points verified", DIGEST)
+    print(len(source), "A100 reference points verified", DIGEST)
 
 
 if __name__ == "__main__":

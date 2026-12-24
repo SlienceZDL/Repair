@@ -58,7 +58,10 @@ def load(path):
     return keys, boundary, values, reference, t
 
 
-def render(path, fonts=None):
+def render(path, fonts=None, output_dir=None):
+    out = ((output_dir or path.parent) / path.name).with_suffix(".pdf")
+    references = Path(__file__).resolve().parents[1] / "references"
+    require(not out.resolve().is_relative_to(references), "protect reference PDFs: use --output-dir")
     import matplotlib as mpl
 
     mpl.use("Agg")
@@ -190,7 +193,7 @@ def render(path, fonts=None):
     bar.ax.set_yticklabels([f"{q:g}" for q in ticks], fontsize=14)
     bar.outline.set_linewidth(0.6)
     bar.ax.set_title("MiB", fontsize=16, pad=10)
-    out = path.with_suffix(".pdf")
+    out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, metadata={"Title": name, "CreationDate": None})
     plt.close(fig)
     print(out, family, count, "links")
@@ -200,11 +203,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path)
     parser.add_argument("--fonts", type=Path)
+    parser.add_argument("--output-dir", type=Path, help="write PDFs to a separate directory")
     args = parser.parse_args()
     paths = sorted(args.input.glob("[24]x8-A[GR].csv")) if args.input.is_dir() else [args.input]
     require(paths, "no heatmaps")
     for path in paths:
-        render(path, args.fonts)
+        render(path, args.fonts, args.output_dir)
 
 
 if __name__ == "__main__":
