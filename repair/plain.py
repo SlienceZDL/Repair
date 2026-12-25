@@ -15,7 +15,7 @@ from .plot import load
 
 def lines(path):
     require(not path.is_symlink() and path.is_file(), "regular CSV required")
-    if path.name == "修复前后algbw.csv":
+    if path.name in ("修复前后algbw.csv", "配对algbw.csv"):
         with path.open(encoding="utf-8-sig", newline="") as f:
             rows = list(csv.reader(f))
         require(len(rows) == 25 and rows[0] == HEADER, "expected complete bandwidth table")

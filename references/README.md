@@ -30,3 +30,17 @@ source /root/repair-a100/Repair/env.sh
 ```
 
 需要复刻字形时，按[绘图说明](../docs/run.md)加上 `--fonts` 和已授权的字体目录。完整选优与复测条件见[实验验收](../docs/selection.md)。
+
+## NICusage 备用实验包
+
+[本分支的运行指南](../docs/nic.md) 使用两个独立包，与原六份参考文件分开校验。下载分支后在本目录运行 `sha256sum -c NIC-SHA256SUMS`。
+
+- [nicusage.zip](nicusage.zip) 包含 72 份原始 XML 和 `catalog.json`，逐份保存原始路径、SHA-256、配方标识和 644 对结构比较结果。
+- [nicusage-sizes.tar.xz](nicusage-sizes.tar.xz) 按组和 MiB 数分为 24 个目录，含 432 份头部已适配的 XML 和 `manifest.csv`。目录例子为 `ag-2x8-64/vericcl-ag-2x8-5.xml`。
+
+在开发机可用 [NICusage 固定版本](https://github.com/SlienceZDL/NICusage/tree/e9b9785a09060e0abf8d19de02fb63d72bb70c7b) 复核原件。下列命令仅供开发机在 Repair 仓库根目录复现打包，不需要在目标机运行。第二条从本分支已核验的原件包生成分尺寸文件。不同压缩库产生的容器字节可能不同，可逐项比较解压内容。
+
+```bash
+python3.12 -m repair.nic_catalog --pack ../NICusage --output ../nic-source-check.zip
+python3.12 -m repair.nic_catalog --bundle ../nic-sizes-check.tar.xz
+```

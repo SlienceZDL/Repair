@@ -58,7 +58,7 @@ def load(path):
     return keys, boundary, values, reference, t
 
 
-def render(path, fonts=None, output_dir=None):
+def render(path, fonts=None, output_dir=None, *, matched=False):
     out = ((output_dir or path.parent) / path.name).with_suffix(".pdf")
     references = Path(__file__).resolve().parents[1] / "references"
     require(not out.resolve().is_relative_to(references), "protect reference PDFs: use --output-dir")
@@ -118,6 +118,8 @@ def render(path, fonts=None, output_dir=None):
         return fig.add_axes((left / W, 0.86 / H, width / W, h / H))
 
     name = path.stem.replace("-", " ")
+    if matched or path.parent.parent.name.startswith("nic-"):
+        name += "  (NIC matched pair)"
     fig.suptitle(name, fontsize=24, y=1 - 0.105 / H, weight="bold")
     for col, title in enumerate(("Initial", "Final")):
         ax = axes(1.21 + 9.01 * col, w)
@@ -204,11 +206,12 @@ def main():
     parser.add_argument("input", type=Path)
     parser.add_argument("--fonts", type=Path)
     parser.add_argument("--output-dir", type=Path, help="write PDFs to a separate directory")
+    parser.add_argument("--matched", action="store_true", help="label a historical NICusage comparison")
     args = parser.parse_args()
     paths = sorted(args.input.glob("[24]x8-A[GR].csv")) if args.input.is_dir() else [args.input]
     require(paths, "no heatmaps")
     for path in paths:
-        render(path, args.fonts, args.output_dir)
+        render(path, args.fonts, args.output_dir, matched=args.matched)
 
 
 if __name__ == "__main__":

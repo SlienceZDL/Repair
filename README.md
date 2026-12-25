@@ -1,4 +1,27 @@
-# VeriCCL 修复前后实验 · A100 2×8 / 4×8
+# NICusage 历史调度配对实验 · A100 2×8 / 4×8
+
+**本分支的入口是 [完整运行指南](docs/nic.md)。** 从 72 份历史 XML 中筛选相近调度，在目标容器中独立复测带宽并生成四组 64 MiB 热图。跳过校准、求解、修复及单步 128 KiB 下限。Initial 和 Final 来自性能匹配，报告时须标明比较来源。
+
+| 入口 | 交付内容 |
+|---|---|
+| [72 份原件与 644 对结构评分](references/nicusage.zip) | [NICusage 来源](https://github.com/SlienceZDL/NICusage/tree/e9b9785a09060e0abf8d19de02fb63d72bb70c7b/xml)及原始 SHA-256 |
+| [432 份可直接执行的分尺寸 XML](references/nicusage-sizes.tar.xz) | 每份仅调整消息范围，附 manifest.csv 和[包校验和](references/NIC-SHA256SUMS) |
+| [批量脚本](repair/nic.py) · [MPI 启动](repair/bench.py) · [联合筛选](repair/nic_select.py) | [A100 参考表](references/A100-Algbw.md) ±5%，AG 比值 1.15–1.30，AR 比值 1.20–1.40。两列随尺寸严格递增，在可行曲线中优先最大化调度相似度 |
+| [轨迹适配](repair/nic_heat.py) · [热图](repair/plot.py) | 复用 64 MiB 正式 XML 和缓冲，保留 17 列 CSV。PDF 标记 NIC matched pair |
+
+只在获准的已有容器内运行。gpu3 负责控制，双机使用 gpu2、gpu3，四机使用 gpu0 至 gpu3。已部署用户按指南第 2 节更新。首次部署按第 3 节准备。目标端禁止向外上传文件。
+
+在本分支根目录可先用 Python 3.12 离线核对所有 XML 和批次数。
+
+```bash
+python3.12 -m repair.nic plan --buffers full
+```
+
+下方保留 [main](https://github.com/SlienceZDL/Repair/tree/main) 的合成与修复说明，供需要真实修复前后证据时参考。执行本分支的历史配对请使用上方独立指南。
+
+---
+
+## 原版 VeriCCL 合成与修复实验（独立流程）
 
 这套教程在已有的授权容器内，从设备标称参数开始，完成 **初始合成 → 在线逐链路测算与校准 → 验证 → 局部求解修复 → 实机选优 → 独立测量与绘图**。VeriCCL 基于 `48a4168`，本版固定为 [9057c7a](https://github.com/SlienceZDL/VeriCCL/commit/9057c7a4f52636447b4157a0c28da159269f7ba3)。本仓库提供调用程序、测试、教程和[六份历史参考文件](references/README.md)。需要独立读取该提交的权限。
 

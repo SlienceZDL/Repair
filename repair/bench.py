@@ -84,7 +84,8 @@ def evidence(root, case, side, buf, mode, digest, used=None):
     return saved["values"]["algbw"]
 
 
-def launch(dest, case, folder, side, buf, mode, inventory, check):
+def launch(dest, case, folder, side, buf, mode, inventory, check, *,
+           archive_logs=False, staged=None):
     from vericcl.verification.online.remote import unbound_rankfile
 
     src = folder / (side + ".xml")
@@ -102,7 +103,11 @@ def launch(dest, case, folder, side, buf, mode, inventory, check):
     if not xml.exists():
         shutil.copyfile(src, xml)
     require(sha(xml) == digest, "local staged XML")
-    parallel(lambda h: copy_to(h, xml, xml), [h for h in workers if h != CONTROLLER])
+    # Cache only within this controller process. Workers recheck the bytes on every launch.
+    if staged is None or digest not in staged:
+        parallel(lambda h: copy_to(h, xml, xml), [h for h in workers if h != CONTROLLER])
+        if staged is not None:
+            staged.add(digest)
     ips = addresses()
     rankfile = dest / (token + ".ranks")
     rankfile.write_bytes(
@@ -153,7 +158,8 @@ def launch(dest, case, folder, side, buf, mode, inventory, check):
     with output.open("x") as log:
         subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=980)
     values = parse(output.read_text(), case, mode)
-    checks = parallel(lambda h: worker(h, "rank", "audit", *common, h), workers)
+    flags = ["gzip"] if archive_logs else []
+    checks = parallel(lambda h: worker(h, "rank", "audit", *common, h, *flags), workers)
     ranks = {r: n for by_host in checks.values() for r, n in by_host.items()}
     validate_ranks(ranks, case, mode)
     write(receipt, dict(binding=identity, sha=sha(output), token=token, ranks=ranks, values=values))

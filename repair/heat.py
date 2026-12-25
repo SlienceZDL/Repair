@@ -221,7 +221,6 @@ def generate(dest, case, folder, buf, check, identity):
     if (path / "audit.json").exists():
         check_heat(dest, case, identity)
         return
-    out = dest / "热图" / f"{case.nodes}x8-{case.op.upper()}.csv"
     version = read(folder / "pair.json")["model"]
     cases = {}
     series = {}
@@ -238,6 +237,24 @@ def generate(dest, case, folder, buf, check, identity):
         cases[side] = (inputs, bundle)
         series["model_" + side] = modeled(bundle, inputs, model)
         write(path / (side + "-model.json"), series["model_" + side])
+    collect(dest, case, cases, series, check, identity)
+
+
+def collect(dest, case, cases, series, check, identity):
+    """Capture both fixed schedules under the same verified benchmark identity."""
+    path = dest / "events" / case.name
+    out = dest / "热图" / f"{case.nodes}x8-{case.op.upper()}.csv"
+    version = identity["model"]
+    require(case.mib == 64 and identity["case"] == case.name, "wrong paired case")
+    bind(path / "binding.json", identity)
+    for side in ("initial", "final"):
+        inputs, bundle = cases[side]
+        require(
+            bundle.xml_sha256 == identity["xml"][side]
+            and int(inputs.request_config["runtime"]["environment"]["NCCL_BUFFSIZE"])
+            == identity["buffer_bytes"],
+            "unexpected capture XML or buffer",
+        )
     for i in range(5):
         for side in ("initial", "final") if i % 2 == 0 else ("final", "initial"):
             eventfile = path / f"{side}-{i}.json"

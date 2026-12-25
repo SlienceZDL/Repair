@@ -1,5 +1,6 @@
 """Exec one nccl-tests process per GPU. Audit logs inside the same container."""
 
+import gzip
 import json
 import os
 import re
@@ -58,6 +59,17 @@ def audit(text, case, mode, buf, xml, rank):
     return hits
 
 
+def compress_log(path):
+    """Called only after audit on all eight local ranks. Keep the original on failure."""
+    target = path.with_suffix(".log.gz")
+    data = path.read_bytes()
+    with gzip.open(target, "xb", compresslevel=3) as dst:
+        dst.write(data)
+    with gzip.open(target, "rb") as f:
+        require(f.read() == data and path.read_bytes() == data, "changed audit log")
+    path.unlink()
+
+
 def main():
     action, key, mode, b, digest, token, *args = sys.argv[1:]
     case, buf = CASES[key], int(b)
@@ -65,7 +77,8 @@ def main():
     path = BASE / "xml" / (digest + ".xml")
     require(sha(path) == digest, "worker XML hash")
     if action == "audit":
-        (host,) = args
+        host, *flags = args
+        require(flags in ([], ["gzip"]), "audit option")
         identity(host)
         low = HOSTS[case.nodes].index(host) * 8
         rows = {}
@@ -76,6 +89,9 @@ def main():
             except ValueError:
                 print("Inspect on", host, file, file=sys.stderr)
                 raise
+        if flags:
+            for i in rows:
+                compress_log(logfile(token, i))
         print(json.dumps(rows))
         return
     require(action == "exec" and mode in MODES, "unexpected mode")
