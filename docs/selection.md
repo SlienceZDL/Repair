@@ -67,7 +67,7 @@ gpu3 从仓库的 [A100-Algbw.md](../references/A100-Algbw.md) 自动提取 24 �
 | `修复/A100-comparison.csv` | 逐档对照，`deviation_pct` 是有符号相对偏差，`delta_initial_GBs`、`delta_final_GBs` 为与同组前一档之差。`race_final_GBs` 是所选 Final 的选优中位数，`race_max_GBs` 为同档所有试验中最高的选优中位数 |
 | `修复/assessment.json` | `passed` 为三项检查的合取。`counts`、`failures` 和 `cv_over_5pct` 分别列出通过数、失败位置和有波动告警的点。CV 是按三次启动计算的总体标准差除以均值，告警单列 |
 | `events/<组名>-64/binding.json` | 绑定 64 MiB 的组、trial、B、两侧 XML 和 sidecar、校准模型、联合决定对应的选择记录、正式结果和 8 个正式回执 |
-| `events/<组名>-64/audit.json` | 保留绑定及每侧五条轨迹、模型事件与网格的摘要。按时间跨度排序后选出第三条 |
+| `events/<组名>-64/audit.json` | 保留绑定及每侧五条设备轨迹及实测网格的摘要。按时间跨度排序后选出第三条 |
 
 热图必须等该组的 64 MiB 带宽正式测完。采集使用同一 trial 的原始 XML 和 sidecar，二者都已与 `selected/` 副本逐字节哈希核对。每条轨迹记录实际 XML 的 SHA-256。改了 B、替换一侧 XML、换模型、缺少回执或借用其他组的缓存都会中止。出图不会另行合成、换一对更好看的 XML 或用带宽反推轨迹。
 

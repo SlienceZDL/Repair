@@ -20,7 +20,9 @@ class ReferenceFiles(unittest.TestCase):
         names += [f"热图/2x8-{op}.{ext}" for op in ("AG", "AR") for ext in ("csv", "pdf")]
         self.assertEqual(len(lines), len(names))
         for line, name in zip(lines, names, strict=True):
-            self.assertEqual(line, hashlib.sha256((ROOT / name).read_bytes()).hexdigest() + "  " + name)
+            self.assertEqual(
+                line, hashlib.sha256((ROOT / name).read_bytes()).hexdigest() + "  " + name
+            )
 
     def test_automatic_reference_and_optional_legacy_file(self):
         with (
@@ -46,7 +48,7 @@ class ReferenceFiles(unittest.TestCase):
         )
         for op in ("AG", "AR"):
             src = ROOT / "热图" / f"2x8-{op}.csv"
-            links, cut, *_ = plot.load(src)
+            links, cut, *_ = plot.load(src, historical=True)
             self.assertEqual((len(links), cut), (80, 64))
             with self.assertRaisesRegex(ValueError, "protect reference PDFs"):
                 plot.render(src)

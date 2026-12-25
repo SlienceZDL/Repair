@@ -117,7 +117,7 @@ done
 1. `solve` 按 `cases/<工作负载>/b<缓冲MiB>-k<切分>[-<策略>-c<通道>]/` 写入四份 `input/*.json` 和原工作流的 `examples/solve/output/<run_id>/`。读取输出下的 `reports/before-tuning.json`、`best/accepted.json`、`reports/per-link-*.json`、`reports/calibration-resource-state.json`，再回验两份 XML 和 sidecar。成功才写 `pair.json`，同目录有 `model.json` 及两份原样的 XML 和 sidecar。`pair.json.run` 指向本次生效的原始工作流目录。
 2. `select` 对各 trial 的两侧分别跑 `-c 1`，再交错计时 5 轮 `-w 10 -n 20 -c 0`。按每组六档的参考区间和两列递增条件联合选优。`groups/` 记录每档可达的候选数，`race-<profile>.json` 保留所有原始分数，`selected/` 冻结配对。`below_best_initial=true` 表示所选 Final 低于某份 Initial。保留全部对照。
 3. `bench` 只用冻结的配对，重新验证两侧，并分别获得 3 个独立计时样本。`formal/check/` 和 `formal/0..2/` 是核验与计时证据，`result.json` 记录原始值、最小值、最大值、中位数和总体标准差除以均值的 CV。看见回退、明显漂移或 CV 超过 5% 时检查现场，保留原记录，用独立会话复跑，报告两次结果，避免择优删样本。
-4. `heat` 先核验正式计时回执，封存 `binding.json`，再在同一对 64 MiB XML 上分别调用原生插桩。`events/<工作负载>/` 中保留每次完整调用和模型事件，`audit.json` 给出两侧五个时长、入选重复编号、最大时钟不确定度、跨节点短区间数量、共同色标和 CSV 哈希。
+4. `heat` 先核验正式计时回执，封存 `binding.json`，再在同一对 64 MiB XML 上分别调用原生插桩。`events/<工作负载>/` 中保留每次完整调用的设备事件及原生回执摘要，`audit.json` 给出两侧五个时长、入选重复编号、最大时钟不确定度、跨节点短区间数量、共同色标和 CSV 哈希。
 5. `export` 重新解析选优、正确性检查和正式计时的 stdout，核对 24 对证据、所有 rank、4 张网格和轨迹绑定，输出带宽表和 48 行的 `selection.csv`。另写 `修复/A100-comparison.csv` 和 `修复/assessment.json`。`repair.plot` 单独渲染四张 PDF，可重复执行，无需再次测量。
 
 想在热图采集前查看带宽验收情况时，可在所有 `bench` 成功后单独运行以下命令。`assess` 只核验带宽证据。`export` 还要求四份绑定正确的热图。两个命令都不再启动 GPU 作业。

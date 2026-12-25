@@ -6,6 +6,7 @@ import fcntl
 import re
 import shutil
 from functools import partial
+from pathlib import Path
 from statistics import median
 
 from . import bench, site, targets
@@ -96,7 +97,7 @@ class Experiment:
         self.staged = set()
         self.raw = folder / "xml"
 
-    def freeze(self):
+    def freeze(self, *, manifest=None):
         bind(
             self.folder / "config.json",
             dict(
@@ -107,7 +108,7 @@ class Experiment:
                 activated=READY_SHA,
                 vericcl=PIN,
                 weights=WEIGHTS,
-                manifest=sha(BASE / "manifest.json"),
+                manifest=sha(manifest or BASE / "manifest.json"),
                 addresses=addresses(),
                 reference=self.reference,
                 screen_rounds=RACE_ROUNDS,
@@ -305,7 +306,6 @@ class Experiment:
         identity = dict(
             case=c.name,
             protocol=PROTOCOL,
-            model="NICusage-nominal-v5",
             size_bytes=c.mib * M,
             buffer_bytes=pair["buf"] * M,
             selection_sha=sel,
@@ -418,6 +418,7 @@ def main():
             "select",
             "bench",
             "heat",
+            "plot",
             "assess",
             "export",
             "all",
@@ -426,10 +427,19 @@ def main():
     p.add_argument("--session", default="pair01")
     p.add_argument("--buffers", choices=("full", "cap"), default="full")
     p.add_argument("--number", type=int, help="XML number for smoke only")
+    p.add_argument("--fonts", type=Path, help="Times New Roman directory for plot")
+    p.add_argument(
+        "--compat17", action="store_true", help="write a 17-column copy with empty model columns"
+    )
+    p.add_argument("--previous-manifest", type=Path, help="plot a completed a77c7b1 session only")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--group", choices=targets.GROUPS)
     scope.add_argument("--case", choices=CASES)
     a = p.parse_args()
+    require(
+        a.action == "plot" or (not a.previous_manifest and not a.fonts and not a.compat17),
+        "--previous-manifest, --compat17 and --fonts are only valid for plot",
+    )
     require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,27}", a.session), "invalid session")
     require(
         not a.case or a.action in ("plan", "screen", "smoke"),
@@ -458,6 +468,13 @@ def main():
         if a.action not in ("prepare", "smoke", "screen", "all"):
             require((exp.folder / "config.json").is_file(), "start with prepare or screen")
         catalog()
+        if a.action == "plot":
+            from .nic_plot import draw_groups, old_manifest
+
+            archived = a.previous_manifest is not None
+            exp.freeze(manifest=old_manifest(a.previous_manifest) if archived else None)
+            draw_groups(exp, groups, archived=archived, fonts=a.fonts, compat17=a.compat17)
+            return
         exp.freeze()
         if a.action in ("prepare", "smoke", "screen", "all"):
             print(len(prepared(exp.raw)), "verified XMLs", exp.raw, flush=True)

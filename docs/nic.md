@@ -11,7 +11,7 @@
 ### 使用范围
 
 - 这是按实测性能和调度相似度配出的历史对照。Initial 是被选作对照的独立调度，Final 是接近参考值的调度。两者之间没有由本实验建立的修复演化关系。报告中使用“NICusage 历史调度配对”并披露筛选区间。比值可描述样本间的带宽差异，**不能作为 VeriCCL 修复带来该增益的因果证据**。要测量同一调度的真实修复效果，使用 [main 的完整流程](https://github.com/SlienceZDL/Repair/tree/main)。
-- 当前分支自带 [原件及索引](../references/nicusage.zip)、[已改头的六档 XML](../references/nicusage-sizes.tar.xz)、[两个包的校验和](../references/NIC-SHA256SUMS) 和 [A100 参考表](../references/A100-Algbw.md)。只读这些输入，跳过重新合成、在线校准、拟合、修复和 128 KiB 下限。轨迹解析仍使用固定版本的 VeriCCL。模型列使用标称参数做离线回放，PDF 展示实测轨迹推算的在途与待发字节。
+- 当前分支自带 [原件及索引](../references/nicusage.zip)、[已改头的六档 XML](../references/nicusage-sizes.tar.xz)、[两个包的校验和](../references/NIC-SHA256SUMS) 和 [A100 参考表](../references/A100-Algbw.md)。只读这些输入，跳过重新合成、在线校准、拟合、修复和 128 KiB 下限。轨迹采集仍使用固定版本的 VeriCCL。其执行前检查需要标称代价模型。热图的事件、时间窗、色标和完成时间全部取自目标机实测，预测值不参与计算。
 - 只在本人已登录、已授权的现有容器内运行。容器外限 `nvidia-smi` 等低权限只读检查。仅从许可源拉取代码及依赖。gpu3 可向已核实的参与容器单向 scp，内部 MPI、命令和结果回传沿原有授权通道。现场只允许在终端人工复制获准的表格文本。禁止上传文件、向外 scp、推送 Git、通过编码转移文件、修改宿主机或其他容器、停止他人任务。下文 `export` 仅在本容器内校验并写表。
 - 本分支经过 CPU 回放和模拟数据测试。实机的 XML 分派、正确性、耗时、目标区间和是否存在完整解均由现场决定。没有满足条件的组合时保留诊断，禁止插值、平滑、替换实测值或反复根据正式结果改选。
 
@@ -52,7 +52,7 @@ done
 
 ## 2　已有 Repair 部署的升级
 
-若 `/root/repair-a100/manifest.json` 存在，先确认没有活动任务、残留进程或未释放的 GPU。对旧 pilot 中断按[恢复说明](recovery.md)检查释放证据。若 VeriCCL 还在 `48a4168`，先按该说明完成原部署升级到 `9057c7a` 并核对旧工作端，停止在启动新求解之前。下列命令用于已安装这个固定版本的 gpu3。已在本分支且清单一致时直接到第 4 节。
+若 `/root/repair-a100/manifest.json` 存在，先确认没有活动任务、残留进程或未释放的 GPU。对旧 pilot 中断按[恢复说明](recovery.md)检查释放证据。若 VeriCCL 还在 `48a4168`，先按该说明完成原部署升级到 `9057c7a` 并核对旧工作端，停止在启动新求解之前。下列命令用于已安装这个固定版本的 gpu3。已装有新版且清单一致时直接到第 4 节。旧版 `a77c7b1` 已完成实测采集时，升级后可以直接按第 7.3 节重绘。
 
 在 gpu3 的专用 Bash 中操作。先校验旧程序，保留旧清单和 stage 包，然后通过独立的 Git 分支提交更新工具。旧运行结果、已编译的 CUDA 库、Python 和用户的 main 分支均保留。退出时记录备份路径。
 
@@ -121,7 +121,7 @@ done
 
 ### 4.1 控制端检查
 
-以下运行命令都在 gpu3 的授权容器内执行。每次重新打开 Bash 都重新设置这些变量。`D` 在命令里表示实验目录，正文中的消息大小记作 `size_bytes`。本次固定会话 `pair01` 和三档缓冲区。选择单档时，把会话和 `B` 同时改为 `paircap01` 和 `cap`，不能混用。
+以下运行命令都在 gpu3 的授权容器内执行。每次重新打开 Bash 都重新设置这些变量。`D` 在命令里表示实验目录，正文中的消息大小记作 `size_bytes`。首次运行使用会话 `pair01` 和三档缓冲区。如果旧版已使用该会话，新实验请改用新名称，例如 `pair02`。不同版本的清单不可混用。选择单档时，把会话和 `B` 同时改为 `paircap01` 和 `cap`，不能混用。
 
 ```bash
 source /root/repair-a100/Repair/env.sh
@@ -244,12 +244,13 @@ nicrun bench --group ag-2x8
 nicrun assess --group ag-2x8
 nicrun heat --group ag-2x8
 nicrun export --group ag-2x8
+nicrun plot --group ag-2x8
 cat "$D/NIC配对/ag-2x8/export.json"
 ```
 
 ### 5.4 一键分组或全部运行
 
-`all` 的顺序是六档筛选、整组联合选择、六档正式复测、64 MiB 采集，最后校验汇总。先完成双机再等四机窗口时，按下列顺序运行。若上节已经完成 AG 双机组，可跳过第一条。使用同一会话完成所有组。
+`all` 的顺序是六档筛选、整组联合选择、六档正式复测、64 MiB 采集，最后校验汇总。采集完成后用第 7 节的 `nicrun plot` 绘图，已采集过的组不会再占用 GPU。先完成双机再等四机窗口时，按下列顺序运行。若上节已经完成 AG 双机组，可跳过第一条。使用同一会话完成所有组。
 
 ```bash
 nicrun all --group ag-2x8
@@ -354,23 +355,85 @@ PY
 | `cases/<档>/formal/<侧>/`、`result.json` | 正确性、3 次独立启动及每侧统计。汇总 `result.json` 在档位目录下 |
 | `NIC配对/配对algbw.csv` | 兼容原五列 `group,size_bytes,initial(GB/s),final(GB/s),up(x)`，仅在 24 点都有正式数据时生成，含表头共 25 行 |
 | `NIC配对/配对明细.csv` | 原 XML 名、缓冲、轮数、步长、参考偏差、带宽比、CV、相似度及哈希 |
-| `events/<64 MiB 档>/` | `binding.json`、`audit.json`、标称模型、XML 对应的 sidecar、每侧 5 次轨迹解析结果 |
-| `热图/` | `2x8-AG`、`2x8-AR`、`4x8-AG`、`4x8-AR` 的 CSV 与绘制后的 PDF |
+| `events/<64 MiB 档>/` | `binding.json`、`audit.json`、XML 对应的 sidecar、每侧 5 次设备事件和原生采集回执 |
+| `热图/` | `2x8-AG`、`2x8-AR`、`4x8-AG`、`4x8-AR` 的实测 CSV、PDF、重算记录 `*.audit.json` 和文件摘要 `*.plot.json` |
 
-### 7.2 热图含义与绘图
+### 7.2 在 gpu3 采集设备轨迹并绘图
 
-[轨迹适配器](../repair/nic_heat.py) 重建原 XML 的 TB 和 step 映射，核对重新编码的 XML 字节、正式计时哈希和缓冲参数，调用固定版 VeriCCL 的执行前验证。热图使用每组正式锁定的 64 MiB 文件，不重新选择。每侧每次预热 3 次，复位后采集一次，五次交替启动。按各侧完整轨迹总时长取居中那次，保留所有回执与时钟误差。正式 algbw 只取不带设备轨迹的 nccl-tests 计时。
-
-[热度计算](../repair/grid.py) 对有向 rank 对，将源数据就绪至发送之间的等待字节与传输期尚未送达的字节相加。机内以发送端结束、跨机以接收端结束估算完成时刻。设备只提供端点时间时，传输期按线性消减估计。按 240 个等宽时间段积分并取均值，单位 MiB。热度刻画逻辑链路上的待传和在途量，不能直接解读成网卡利用率或硬件队列长度。
-
-沿用原 17 列格式，四个系列共用时间轴和色阶。`measured_*` 来自经过校时的设备轨迹，`model_*` 来自标称模型逐轮回放。图中只显示两个实测系列。显示每台全部 56 条机内有向边以及实际使用的跨机边。历史参考 PDF 使用过较少的机内行，完整 NVSwitch 拓扑和不同 XML 会改变行数、图高和色标。每个 CSV 有 `1+240×有向边数` 行。
+**每组只用正式带宽实验锁定的 64 MiB Initial 和 Final。** 请在 gpu3 已授权容器中恢复第 4.1 节的 `S`、`B`、`D` 和 `nicrun`。第 5 节已跑完 `all` 或 `heat` 的组可直接绘图。如果只做完 `bench`，先执行采集。四机采集需四台都在授权窗口内。
 
 ```bash
-"$PY" -m repair.plot "$D/热图" --matched
+# 按组采集尚未完成的组。已经完成的组可跳过
+nicrun heat --group ag-2x8
+nicrun heat --group ar-2x8
+nicrun heat --group ag-4x8
+nicrun heat --group ar-4x8
+```
+
+四组采集齐全后执行以下命令。只准备好一组时，可把第一条换为 `nicrun plot --group ag-2x8` 等单组命令。绘图只读本次实验的证据并写本地结果，不启动 MPI 或 GPU 作业。
+
+```bash
+nicrun plot
 ls -lh "$D/热图"
 ```
 
-如已有获授权的 Times New Roman，`$BASE/fonts` 中放置 `labels.ttf` 和 `labels-bold.ttf` 后用 `"$PY" -m repair.plot "$D/热图" --matched --fonts "$BASE/fonts"`。缺字体时默认使用 STIXGeneral。PDF 保留双面板、Rank、Intra/Inter、结束虚线和同一颜色刻度，标题加注 `NIC matched pair`。
+| 步骤 | 处理方法 |
+|---|---|
+| 1. 复核配对 | [实验入口](../repair/nic.py) 复算六档选择，检查正式计时回执、两个 XML 的 SHA-256 和同一 `NCCL_BUFFSIZE`。沿用同一 rank 顺序和私有 MSCCL 库。带宽使用关闭逐步跟踪的 nccl-tests，热图另开带插桩的调用，两个时长分别报告 |
+| 2. 实机采集 | [适配器](../repair/nic_heat.py) 将实际 XML 逐字节回读核对，用 sidecar 对应 rank、TB 和运行时 step。[采集程序](../repair/heat.py) 每次预热 3 次，清空跟踪缓冲后只记录一次完整执行。两侧交替先后顺序，各 5 次，每组共 10 次。检查正确性、全 rank 完成、时钟对齐、缺步、溢出和原生回执 |
+| 3. 对齐和选择 | 先对齐各卡全局计时器。每次以最早的 `tb_reach` 为零点，取最晚的 `transfer_end` 为结束。每侧独立按完整时长排序，取第 3 条完整轨迹。保留其他四条。禁止逐格选优、把多个调用拼接或把两侧时长分别归一化 |
+| 4. 计算负载 | 按 XML 逐轮核对发送、接收、channel、字节数及真实轮次。一对收发只计一次。输入就绪至发送开始，计入该轮整块待发字节。传输开始后，按实测区间将剩余字节线性降到零。机内结束取发送端完成，跨机结束取接收端完成。同一有向 rank 对的多条 channel 和重叠轮次相加 |
+| 5. 分箱与绘图 | [积分脚本](../repair/grid.py) 仅取这两条实测轨迹的较长跨度，等分为 240 个时间窗。每格为待发和在途字节的时间平均值，单位 MiB。只用两面板最大格值确定共同色标。两条竖虚线分别标记各自的实测结束时间。[绘图入口](../repair/nic_plot.py) 复核 10 份原生采集计划和报告，从事件重算整表并核对 SHA-256，通过后才写 PDF |
+
+沿用先前热图实验中 `measured4.py` 与 `heat5.py` 的实测端点和积分方法。初始输入在零点就绪，中间数据在同一物理轮写入者完成时就绪。跨机观测中，若收发顺序反转超过两端时钟误差之和则停止。误差界内的微小反转按零传输时长处理，保留 `uncertain_inter`。等待部分仍按实际时间计入。插桩测得的是事件时间，窗内剩余量由时间和分块字节数推算。热度表示逻辑有向 GPU 对的未完成数据量，无法直接换算为物理队列深度或 NIC 利用率。
+
+正常 CSV 为 [13 列](method.md#36-热图定义和图面)。`measured_initial_MiB`、`measured_final_MiB` 是两幅图的格值，`measured_initial_end_ms`、`measured_final_end_ms` 是结束时间。每台 56 条机内有向边，加上两张图中实际出现的机间边并集。每份表含 `1 + 240 × 有向边数` 行。每张图独立设色，跨图比较请读取数值。PDF 保留双面板、Rank、Intra/Inter 分隔和白到深红色标，标题加注 `NIC matched pair`。
+
+如需要旧版的 17 列顺序，将绘图命令改为 `nicrun plot --compat17`。它另写 `$D/热图-兼容17列/`，原来四个模型字段留空。若已获授权，将 Times New Roman 常规和粗体放在 `$BASE/fonts/labels.ttf`、`$BASE/fonts/labels-bold.ttf`，再加 `--fonts "$BASE/fonts"`。找不到字体且未指定目录时使用 STIXGeneral。
+
+下列核对命令在 gpu3 执行。每个文件应有两侧各 5 个时长、入选重复编号（从 0 开始）、时钟不确定度及跨机短区间数。检查结束虚线、时间范围和最大格值。完整四组应有四份 PDF。
+
+```bash
+H="$D/热图"
+"$PY" - "$H" <<'PY'
+from pathlib import Path
+import sys
+from repair.plan import read, require, sha
+from repair.grid import SOURCE
+root = Path(sys.argv[1])
+files = sorted(root.glob("[24]x8-A[GR].csv"))
+require(len(files) == 4, "expected four measured heatmaps")
+for path in files:
+    audit = path.with_suffix(".audit.json")
+    m = read(audit)
+    p = read(path.with_suffix(".plot.json"))
+    require(m["source"] == p["source"] == SOURCE and m["bins"] == 240, "source")
+    require(m["csv_sha"] == p["csv_sha"] == sha(path) and p["audit_sha"] == sha(audit), "table")
+    require(p["pdf_sha"] == sha(path.with_suffix(".pdf")), "figure")
+    print(path.stem, m["links"], "links", m["end_us"], "peak/vmax MiB", m["peak_MiB"], m["vmax_MiB"])
+    for side, samples in m["captures"].items():
+        print(side, samples["times_us"], "chosen", samples["chosen"],
+              "clock bound us", samples["uncertainty_us"], "uncertain", samples["uncertain_inter"])
+PY
+```
+
+### 7.3 旧版在目标机已完成采集时重绘
+
+仅适用于 `a77c7b1` 旧会话。若该组已有筛选、正式带宽回执、封存的原 CSV 与审计、10 份设备事件、采集计划和原生报告，可在第 2 节升级后直接重绘。使用原来的会话名和缓冲策略。下面示例需把 `backup` 设为第 2 节打印的实际备份目录。可按需要添加 `--group ar-4x8` 等参数，只核验一个已完成组。
+
+```bash
+source /root/repair-a100/Repair/env.sh
+S=pair01
+B=full
+D="$BASE/runs/nic-$S"
+read -r -p '输入升级时打印的 kit-backup 绝对目录 ' backup
+"$PY" -m repair.nic plot --session "$S" --buffers "$B" --previous-manifest "$backup/manifest.json"
+H="$D/热图-实测"
+ls -lh "$H"
+```
+
+`--previous-manifest` 只允许绘图。脚本核对旧清单哈希和会话身份，仅用旧 CSV 的摘要验证归档完整性，重新从原生事件计算网格、时间和色标。新 CSV、PDF 和审计写入 `热图-实测/`。原目录保持不变。四组齐全时沿用第 7.2 节核对命令中的 Python 块，保留这里的 `H`。仅有旧混合 CSV 无法恢复新网格，直接删去模型列会保留旧时间窗。缺失实测证据时应在授权窗口内按新版流程开新会话采集。
+
 
 ## 8　仅通过终端人工复制获准文本
 
@@ -382,7 +445,7 @@ file="$D/热图/2x8-AG.csv"
 "$PY" -m repair.plain "$file" --rows 100 --page 1
 ```
 
-逐页调整页号，另外三个热图同样处理。人工只复制 CSV 正文，表头一次，保留行序，不复制提示符、进度或内部路径。核对总页数、行数和规范化摘要。不复制日志、原始轨迹或主机信息，不传出 PDF。可在获准接收文本的个人电脑上重建图，继续保留配对标注。以下只在个人电脑执行，使用已有文本文件和本分支绘图代码。
+旧会话重绘后将上面的 `热图/` 改成 `热图-实测/`。逐页调整页号，另外三个热图同样处理。人工只复制 CSV 正文，表头一次，保留行序，不复制提示符、进度或内部路径。核对总页数、行数和规范化摘要。不复制日志、原始轨迹或主机信息，不传出 PDF。可在获准接收文本的个人电脑上重建图，继续保留配对标注。以下只在个人电脑执行，使用已有文本文件和本分支绘图代码。
 
 ```bash
 python3.12 -m venv .venv
@@ -403,6 +466,7 @@ read -r -p '填入该 CSV 在现场显示的 SHA-256 摘要 ' HASH
 | `order`、`blocked` | 前者为当前配对接不上上一档的严格递增曲线，后者为之前某档已无可行前缀。检查两列和前一档，不能事后调换行序 |
 | 正式结果偏离区间或不递增 | 查看 `assessment.json` 或 `export.json` 的 `failures`。保留全部结果和锁定的 XML。CV 高时排查噪声，若重新进行独立重复实验须一并报告 |
 | `#wrong`、告警、丢 rank、分派错误、超时 | 检查该次命令、nccl-tests 输出、各节点 `$BASE/logs/<token>-<rank>.log` 或 `.log.gz`，对照实际库、XML、`NCCL_BUFFSIZE`、绑定和权限。不得将失败当 0 或跳过错误直接选优 |
+| 轨迹不全、时钟越界、原生回执或网格不一致 | 停止该组出图。检查 `events/<组>-64/` 的原生 trace 报告、参与 rank、XML、缓冲区、时钟和物理轮次。已封存记录若不一致，保留原件核查。不得以模型、空白事件或带宽推算补齐 |
 | 拓扑、UUID、清单或回执哈希变化 | 停止。核对分发版本和本次分配。新分配、新构建、不同缓冲策略使用新会话 |
 | 空间不足 | 暂停启动，逐节点核对 `df -h`、`df -i` 和本次目录。每节点的 8 个 rank 日志审计成功后自动无损压缩并逐字节核验。原生轨迹在关闭后复用原归档策略。不要手动删审计文件、旧会话或他人文件 |
 

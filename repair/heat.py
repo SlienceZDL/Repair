@@ -1,20 +1,17 @@
-"""Single invocation, synchronized clocks, raw per-pass records and exact replay."""
+"""Single invocation, synchronized clocks, raw per-pass device records."""
 
-import math
 import uuid
 from collections import defaultdict
 
 from vericcl.execution.budget import StandaloneLease
 from vericcl.execution.context import RunContext, finalize_run
 from vericcl.execution.status import RunResult
-from vericcl.performance.rounds import expand
-from vericcl.performance.simulation import predict
 from vericcl.verification.online import trace_format as fmt
 from vericcl.verification.online.trace_once import TraceContext, capture_once
 from vericcl.xml.trace_sidecar import build_v5_trace_sidecar
 
 from .binding import bind, captures, check_heat
-from .grid import grid
+from .grid import check_transfers, grid, verify_receipt
 from .native import GuardedSchedule as NativeScheduleDriver
 from .plan import M, read, require, sha, write
 from .solve import restore, validate_measurement
@@ -47,39 +44,13 @@ def moves(bundle):
             )
 
 
-def modeled(bundle, inputs, model):
-    logical = bundle.executable
-    physical, mapping = expand(logical)
-    # Do not use the final-pass projection stored in candidate/prediction.json.
-    p = predict(physical, model, exact=True)
-    require(
-        math.isclose(p.t_pred_us, bundle.prediction.t_pred_us, rel_tol=1e-8), "round replay differs"
-    )
-    segments = defaultdict(list)
-    for s in p.segments:
-        segments[s.operation_id].append([s.start_us, s.end_us, s.rate_bytes_per_us])
+def expected_transfers(bundle, inputs):
     chunks = geometry(bundle, inputs)
-    require((mapping is None) == (len(chunks) == 1), "round expansion absent")
-    events = []
-    for move, producer in moves(bundle):
-        for k, n in enumerate(chunks):
-            prefix = f"{k}@" if mapping is not None else ""
-            key = prefix + move["op"]
-            iv = sorted(segments[key])
-            require(iv, f"missing physical segments for {key}")
-            ready = p.end_times[prefix + producer] if producer else 0.0
-            events.append(
-                {
-                    **move,
-                    "pass": k,
-                    "bytes": n,
-                    "ready": ready,
-                    "start": iv[0][0],
-                    "end": iv[-1][1],
-                    "segments": iv,
-                }
-            )
-    return dict(end_us=p.t_pred_us, model_version=model.version, events=events)
+    return {
+        (move["op"], k): (move["src"], move["dst"], move["channel"], size)
+        for move, _ in moves(bundle)
+        for k, size in enumerate(chunks)
+    }
 
 
 class RawObserver:
@@ -101,7 +72,9 @@ def raw_steps(paths, sidecar, timing, passes):
         _, _, hsize, rsize, r, count, *_ = fmt.RAW_HEADER_STRUCT.unpack_from(data)
         require(rank == r and count > 0, "wrong trace rank")
         for idx in range(count):
-            raw = fmt.RawStepTraceRecord(*fmt.RAW_RECORD_STRUCT.unpack_from(data, hsize + idx * rsize))
+            raw = fmt.RawStepTraceRecord(
+                *fmt.RAW_RECORD_STRUCT.unpack_from(data, hsize + idx * rsize)
+            )
             iterations.add(raw.iteration)
             require(
                 0 < raw.tb_reach <= raw.dependency_done <= raw.transfer_start <= raw.transfer_end,
@@ -182,13 +155,16 @@ def capture(root, bundle, inputs, repeat):
         and set(run.aligned_ranks) == set(ranks),
         f"capture incomplete {ctx.root}: {run.issues[:3]}",
     )
-    steps, err = raw_steps(observed.raw.paths, sidecar, run.alignment, len(geometry(bundle, inputs)))
+    steps, err = raw_steps(
+        observed.raw.paths, sidecar, run.alignment, len(geometry(bundle, inputs))
+    )
     data = measured(bundle, inputs, steps)
     require(
         run.global_span_us[0] - 1e-6 <= data["end_us"] <= run.global_span_us[1] + 1e-6,
         "span outside clock bounds",
     )
     data.update(
+        evidence_kind=run.evidence_kind,
         repeat=repeat,
         span_bounds_us=run.global_span_us,
         max_clock_error_us=err,
@@ -223,7 +199,6 @@ def generate(dest, case, folder, buf, check, identity):
         return
     version = read(folder / "pair.json")["model"]
     cases = {}
-    series = {}
     for side in ("initial", "final"):
         inputs, bundle, model = restore(folder, side, case, buf)
         require(
@@ -235,20 +210,19 @@ def generate(dest, case, folder, buf, check, identity):
         )
         validate_measurement(bundle, model, case)
         cases[side] = (inputs, bundle)
-        series["model_" + side] = modeled(bundle, inputs, model)
-        write(path / (side + "-model.json"), series["model_" + side])
-    collect(dest, case, cases, series, check, identity)
+    collect(dest, case, cases, check, identity)
 
 
-def collect(dest, case, cases, series, check, identity):
+def collect(dest, case, cases, check, identity):
     """Capture both fixed schedules under the same verified benchmark identity."""
     path = dest / "events" / case.name
     out = dest / "热图" / f"{case.nodes}x8-{case.op.upper()}.csv"
-    version = identity["model"]
     require(case.mib == 64 and identity["case"] == case.name, "wrong paired case")
     bind(path / "binding.json", identity)
+    expected = {}
     for side in ("initial", "final"):
         inputs, bundle = cases[side]
+        expected[side] = expected_transfers(bundle, inputs)
         require(
             bundle.xml_sha256 == identity["xml"][side]
             and int(inputs.request_config["runtime"]["environment"]["NCCL_BUFFSIZE"])
@@ -262,17 +236,24 @@ def collect(dest, case, cases, series, check, identity):
             if not eventfile.exists():
                 check()
                 observation = capture(path, bundle, inputs, i)
+                check_transfers(observation, expected[side])
+                observation["native_receipt"] = verify_receipt(path, case, observation)
                 observation["binding_sha"] = sha(path / "binding.json")
                 write(eventfile, observation)
             item = read(eventfile)
+            check_transfers(item, expected[side])
+            require(
+                item["native_receipt"] == verify_receipt(path, case, item), "native receipt changed"
+            )
             require(item["uuid"] == bundle.xml_sha256 and item["repeat"] == i, "stale capture")
     summary = captures(path, identity)
+    series = {}
     for side in cases:
         series["measured_" + side] = read(path / f"{side}-{summary[side]['chosen']}.json")
     result = grid(out, case, series)
     bind(
         path / "audit.json",
-        dict(**result, model=version, binding=identity, captures=summary, csv_sha=sha(out)),
+        dict(**result, binding=identity, captures=summary, csv_sha=sha(out)),
     )
     check_heat(dest, case, identity)
     print(out, result, flush=True)

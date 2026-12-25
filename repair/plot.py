@@ -1,4 +1,4 @@
-"""Render the measured Initial / Final panels from validated 17-column CSVs."""
+"""Render the measured Initial / Final panels from device traces only."""
 
 import argparse
 import csv
@@ -6,20 +6,33 @@ import math
 import re
 from pathlib import Path
 
-from .grid import BINS, FIELDS, HEADER
+from .grid import BINS, FIELDS, HEADER, LEGACY_HEADER, LEGACY_MODEL, upper_bound
 from .plan import require
 
 
-def load(path):
+def load(path, *, historical=False):
     require(re.fullmatch(r"[24]x8-(AG|AR)", path.stem), f"unexpected file name {path}")
     n = int(path.stem[0]) * 8
     keys, values = [], [[], []]
     constants = [k + "_end_ms" for k in FIELDS] + ["vmax_MiB", "gamma"]
+    if historical:
+        require(
+            path.resolve().parent == (Path(__file__).resolve().parents[1] / "references" / "热图"),
+            "historical inspection is for bundled reference files only",
+        )
     with path.open(encoding="utf-8-sig", newline="") as f:
         reader = csv.DictReader(f)
-        require(reader.fieldnames == HEADER, "invalid heatmap columns")
+        require(reader.fieldnames in (HEADER, LEGACY_HEADER), "invalid heatmap columns")
+        long_layout = reader.fieldnames == LEGACY_HEADER
+        if historical:
+            require(long_layout, "unexpected historical columns")
         for i, row in enumerate(reader):
             require(None not in row and None not in row.values(), "ragged CSV")
+            if long_layout and not historical:
+                require(
+                    all(row[f] == "" for f in LEGACY_MODEL),
+                    "mixed model/measurement CSV: regenerate from recorded trace events before plotting",
+                )
             a, b, ix, j = (int(row[k]) for k in ("src", "dst", "row", "bin"))
             require(
                 0 <= a < n and 0 <= b < n and a != b and (ix - 1, j) == divmod(i, BINS),
@@ -32,8 +45,13 @@ def load(path):
             c = tuple(float(row[k]) for k in constants)
             if i == 0:
                 reference = c
-                t = max(c[:4])
-                require(all(math.isfinite(x) and x > 0 for x in c) and c[-1] == 0.5, "invalid scale")
+                t = max(c[:2])
+                if historical:
+                    # Inspect the legacy CSV grid as recorded. Never used by render().
+                    t = float(row["t_end_ms"]) * BINS
+                require(
+                    all(math.isfinite(x) and x > 0 for x in c) and c[-1] == 0.5, "invalid scale"
+                )
             require(
                 c == reference
                 and all(
@@ -45,8 +63,11 @@ def load(path):
             for s, key in enumerate(FIELDS):
                 x = float(row[key + "_MiB"])
                 require(0 <= x <= c[-2] + 1e-8, "invalid cell")
-                if s < 2:
-                    values[s].append(x)
+                require(
+                    x == 0 or float(row["t_start_ms"]) < c[s],
+                    "positive load after measured completion",
+                )
+                values[s].append(x)
     require(
         keys
         and len(values[0]) == len(keys) * BINS
@@ -55,13 +76,50 @@ def load(path):
     )
     boundary = sum(a // 8 == b // 8 for a, b in keys)
     require(boundary in (n * 4, n * 7) and boundary < len(keys), "missing intra/inter rows")
+    if not historical:
+        require(
+            reference[-2] == upper_bound(max(map(max, values))),
+            "scale does not match measured cells",
+        )
     return keys, boundary, values, reference, t
+
+
+def compatible_csv(path, destination):
+    """Keep old column positions without imputing any values in the four removed fields."""
+    load(path)
+    out = destination / path.name
+    require(
+        not out.resolve().is_relative_to(Path(__file__).resolve().parents[1] / "references"),
+        "choose an empty compatibility output directory outside references",
+    )
+    if out.exists():
+        require(
+            not out.is_symlink() and out.resolve() != path.resolve(),
+            "choose a separate regular file",
+        )
+        with out.open(encoding="utf-8-sig", newline="") as stream:
+            require(
+                next(csv.reader(stream)) == LEGACY_HEADER,
+                "existing compatible file has different columns",
+            )
+        require(load(out) == load(path), "existing compatible file differs")
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with path.open(encoding="utf-8-sig", newline="") as src, out.open("x", newline="") as dst:
+        reader = csv.DictReader(src)
+        writer = csv.DictWriter(dst, fieldnames=LEGACY_HEADER)
+        writer.writeheader()
+        writer.writerows(reader)
+    load(out)
+    return out
 
 
 def render(path, fonts=None, output_dir=None, *, matched=False):
     out = ((output_dir or path.parent) / path.name).with_suffix(".pdf")
     references = Path(__file__).resolve().parents[1] / "references"
-    require(not out.resolve().is_relative_to(references), "protect reference PDFs: use --output-dir")
+    require(
+        not out.resolve().is_relative_to(references), "protect reference PDFs: use --output-dir"
+    )
     import matplotlib as mpl
 
     mpl.use("Agg")
@@ -77,7 +135,9 @@ def render(path, fonts=None, output_dir=None, *, matched=False):
         for face in ("labels.ttf", "labels-bold.ttf"):
             p = fonts / face
             fm.fontManager.addfont(str(p))
-            require(fm.FontProperties(fname=str(p)).get_name() == family, "expected Times New Roman")
+            require(
+                fm.FontProperties(fname=str(p)).get_name() == family, "expected Times New Roman"
+            )
     try:
         fm.findfont(family, fallback_to_default=False)
     except ValueError:
@@ -206,12 +266,19 @@ def main():
     parser.add_argument("input", type=Path)
     parser.add_argument("--fonts", type=Path)
     parser.add_argument("--output-dir", type=Path, help="write PDFs to a separate directory")
-    parser.add_argument("--matched", action="store_true", help="label a historical NICusage comparison")
+    parser.add_argument(
+        "--matched", action="store_true", help="label a historical NICusage comparison"
+    )
+    parser.add_argument(
+        "--compat17-dir", type=Path, help="also write a compatible CSV with four empty model fields"
+    )
     args = parser.parse_args()
     paths = sorted(args.input.glob("[24]x8-A[GR].csv")) if args.input.is_dir() else [args.input]
     require(paths, "no heatmaps")
     for path in paths:
         render(path, args.fonts, args.output_dir, matched=args.matched)
+        if args.compat17_dir:
+            print(compatible_csv(path, args.compat17_dir))
 
 
 if __name__ == "__main__":

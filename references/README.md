@@ -11,25 +11,13 @@
 
 两份历史热图来自 V100 的 256 MiB 实验。每份 CSV 有 80 条有向链路，每条 240 个时间桶。新实验在 A100 上使用各组带宽实验正式计时的 **64 MiB** XML 对，链路行数、时长和色标由新数据决定。正式结果写入 `$BASE/runs/<会话名>/`，与本目录分开。
 
-## 核对文件和复画
+## 核对参考文件
 
 在仓库根目录执行。Linux 可用 `(cd references && sha256sum -c SHA256SUMS)`。macOS 可用 `(cd references && shasum -a 256 -c SHA256SUMS)`。清单核对仓库中各文件的字节内容，包括原有的换行符和尾空格。
 
-已安装绘图依赖时，在本地 Python 3.12 环境复画两张图。指定独立输出目录可防止覆盖参考 PDF。
+历史 CSV 包含模型列，当时的模型完成时间和峰值还参与分箱与设色。请直接查看随附 PDF 对照排版。新绘图脚本拒绝用这种混合表生成目标机结果。仅删除四列仍会保留旧分箱。
 
-```bash
-python3.12 -m repair.plot references/热图 --output-dir results/reference-plots
-```
-
-在已部署的 gpu3 授权容器中可使用以下命令。
-
-```bash
-source /root/repair-a100/Repair/env.sh
-"$PY" -m repair.targets check
-"$PY" -m repair.plot references/热图 --output-dir "$BASE/reference-plots"
-```
-
-需要复刻字形时，按[绘图说明](../docs/run.md)加上 `--fonts` 和已授权的字体目录。完整选优与复测条件见[实验验收](../docs/selection.md)。
+目标机运行 [NICusage 指南](../docs/nic.md) 第 7 节的 `nicrun plot`。旧会话只有保留完整的设备事件、回执和相应带宽证据，才可重算实测网格。需要旧列序时可加 `--compat17`，兼容表的四个模型字段留空。
 
 ## NICusage 备用实验包
 

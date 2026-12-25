@@ -7,9 +7,11 @@
 | [72 份原件与 644 对结构评分](references/nicusage.zip) | [NICusage 来源](https://github.com/SlienceZDL/NICusage/tree/e9b9785a09060e0abf8d19de02fb63d72bb70c7b/xml)及原始 SHA-256 |
 | [432 份可直接执行的分尺寸 XML](references/nicusage-sizes.tar.xz) | 每份仅调整消息范围，附 manifest.csv 和[包校验和](references/NIC-SHA256SUMS) |
 | [批量脚本](repair/nic.py) · [MPI 启动](repair/bench.py) · [联合筛选](repair/nic_select.py) | [A100 参考表](references/A100-Algbw.md) ±5%，AG 比值 1.15–1.30，AR 比值 1.20–1.40。两列随尺寸严格递增，在可行曲线中优先最大化调度相似度 |
-| [轨迹适配](repair/nic_heat.py) · [热图](repair/plot.py) | 复用 64 MiB 正式 XML 和缓冲，保留 17 列 CSV。PDF 标记 NIC matched pair |
+| [设备采集](repair/heat.py) · [现场绘图](repair/nic_plot.py) | 复用 64 MiB 正式 XML 和缓冲。两侧各采 5 次 MSCCL 轨迹，CSV、时间窗、色标和结束线只使用实测数据。PDF 标记 NIC matched pair |
 
 只在获准的已有容器内运行。gpu3 负责控制，双机使用 gpu2、gpu3，四机使用 gpu0 至 gpu3。已部署用户按指南第 2 节更新。首次部署按第 3 节准备。目标端禁止向外上传文件。
+
+正式带宽测完后，在 gpu3 执行 `nicrun heat` 和 `nicrun plot`。若已运行 `nicrun all`，只需执行 `nicrun plot`。默认输出 13 列实测表，加 `--compat17` 可另存旧列序的兼容表。会话设置见[第 4.1 节](docs/nic.md)，旧版已有轨迹的重绘方法见[第 7.3 节](docs/nic.md)。
 
 在本分支根目录可先用 Python 3.12 离线核对所有 XML 和批次数。
 
@@ -31,7 +33,7 @@ python3.12 -m repair.nic plan --buffers full
 | 规模 | gpu2 + gpu3 共 16 个 rank，gpu0 + gpu1 + gpu2 + gpu3 共 32 个 rank，每卡一个进程 |
 | 带宽 | 每组 4、16、64、256、1024、2048 MiB，24 对 XML，正式报告取 nccl-tests 第 11 列 algbw 的三次中位数 |
 | 性能验收 | 每档 Final 相对 `A100-Algbw.md` 对应的 VeriCCL 值偏差不超过 ±5%。在每个算子和规模内，Initial、Final 两列均须随 size 严格递增 |
-| 热图 | 四组各自复用带宽实验选定且正式计时的 64 MiB XML 对和缓冲设置，每侧取 5 条完整轨迹中总时长居中的一条。CSV 同存实测和模型，PDF 并排显示实测 Initial / Final |
+| 热图 | 四组各自复用带宽实验选定且正式计时的 64 MiB XML 对和缓冲设置，每侧取 5 条完整轨迹中总时长居中的一条。CSV 只含实测结果，PDF 并排显示 Initial / Final |
 | 控制端 | gpu3 容器负责启动、CPU 求解和保存证据，双机与四机都使用其全部 8 张 GPU |
 
 **执行顺序**　[部署和身份核对](docs/setup.md) → [试跑和核对参考列](docs/run.md) → [联合选优与独立验收](docs/selection.md) → [实验口径和适用边界](docs/method.md)。首次运行请通读部署页，使用隔离的 Python 3.12。现场命令均由操作者在已有授权容器内运行。gpu3 自动读取仓库内的参考表，无需手工粘贴。
@@ -44,7 +46,7 @@ python3.12 -m repair.nic plan --buffers full
 
 - [A100-Algbw.md](references/A100-Algbw.md) 提供选优和验收使用的 24 个带宽参考值。
 - [修复前后algbw.csv](references/修复/修复前后algbw.csv) 仅保留 2×8 的 AG 和 AR 共 12 行数据，展示历史五列带宽表的格式。
-- 2×8 AG [热图 PDF](references/热图/2x8-AG.pdf) · [CSV](references/热图/2x8-AG.csv) 和 2×8 AR [热图 PDF](references/热图/2x8-AR.pdf) · [CSV](references/热图/2x8-AR.csv) 供比对排版和[复画](references/README.md)。
+- 2×8 AG [热图 PDF](references/热图/2x8-AG.pdf) · [CSV](references/热图/2x8-AG.csv) 和 2×8 AR [热图 PDF](references/热图/2x8-AR.pdf) · [CSV](references/热图/2x8-AR.csv) 供比对排版和[核对格式](references/README.md)。
 
 ## 交付物
 
@@ -100,5 +102,5 @@ source /root/repair-a100/Repair/env.sh
 | [targets.py](repair/targets.py) · [selection.py](repair/selection.py) · [compare.py](repair/compare.py) | 核验参考列、六档联合选择、复测验收和本机核对 |
 | [binding.py](repair/binding.py) | 核对 64 MiB 带宽和轨迹是否使用同一对 XML |
 | [run.py](repair/run.py) · [bench.py](repair/bench.py) · [rank.py](repair/rank.py) | 编排、选优、独立性能实验、核验每个 rank 的调度日志 |
-| [heat.py](repair/heat.py) · [grid.py](repair/grid.py) · [plot.py](repair/plot.py) | 逐轮解析、分段回放、时间积分、CSV 和 PDF |
+| [heat.py](repair/heat.py) · [grid.py](repair/grid.py) · [plot.py](repair/plot.py) | 逐轮解析、核验设备回执、时间积分、CSV 和 PDF |
 | [tests](tests) | 不访问网络和 GPU 的协议测试 |

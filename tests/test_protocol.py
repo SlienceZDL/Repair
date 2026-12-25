@@ -193,23 +193,54 @@ class Grid(unittest.TestCase):
         row = event()
         self.assertEqual(grid.integrate([row], 240)[0, 8][:4], [2.0, 1.5, 0.5, 0.0])
         row.update(segments=[[1, 2, M / 2], [2, 3, 1.5 * M]])
-        self.assertEqual(grid.integrate([row], 240)[0, 8][:4], [2.0, 1.75, 0.75, 0.0])
-        row.update(segments=[[1, 2, M]])
         with self.assertRaises(ValueError):
             grid.integrate([row], 240)
 
     def test_grid_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "2x8-AG.csv"
-            data = {key: dict(events=[event()], end_us=240) for key in grid.FIELDS}
-            grid.grid(path, CASES["ag-2x8-64"], data)
+            data = {
+                key: dict(events=[event()], end_us=240, evidence_kind=grid.SOURCE)
+                for key in grid.FIELDS
+            }
+            data["measured_final"]["end_us"] = 180
+            case = CASES["ag-2x8-64"]
+            grid.grid(path, case, data)
             links, cut, values, constants, end = plot.load(path)
             self.assertEqual((len(links), cut, end), (113, 112, 0.24))
+            self.assertEqual(constants, (0.24, 0.18, 2, 0.5))
             self.assertEqual(links[-1], (0, 8))
             self.assertEqual(values[0][-240:-237], [2.0, 1.5, 0.5])
-            data["measured_initial"]["events"][0]["channel"] = 0
+            self.assertEqual(len(grid.HEADER), 13)
+            self.assertFalse(any(k.startswith("model_") for k in grid.HEADER))
+            copy = plot.compatible_csv(path, path.parent / "compat")
+            self.assertEqual(plot.compatible_csv(path, path.parent / "compat"), copy)
+            self.assertEqual(plot.load(copy), (links, cut, values, constants, end))
+            with copy.open() as f:
+                first = next(csv.DictReader(f))
+                self.assertEqual(list(first), grid.LEGACY_HEADER)
+                self.assertTrue(all(first[k] == "" for k in grid.LEGACY_MODEL))
+            copy.write_text(copy.read_text().replace(",,,,,", ",1,,,,", 1))
+            with self.assertRaisesRegex(ValueError, "mixed model"):
+                plot.load(copy)
+            with self.assertRaisesRegex(ValueError, "scale does not match"):
+                plot.load(self.alter_scale(path))
             with self.assertRaises(ValueError):
-                grid.grid(path, CASES["ag-2x8-64"], data)
+                grid.grid(path, case, dict(data, model_initial=data["measured_initial"]))
+            with self.assertRaises(ValueError):
+                grid.grid(path, CASES["ag-2x8-16"], data)
+            data["measured_initial"]["events"].append(event())
+            with self.assertRaises(ValueError):
+                grid.grid(path, case, data)
+            data["measured_initial"]["events"].pop()
+            data["measured_initial"]["evidence_kind"] = "simulation"
+            with self.assertRaises(ValueError):
+                grid.grid(path, case, data)
+
+    @staticmethod
+    def alter_scale(path):
+        path.write_text(path.read_text().replace(",2,0.5\n", ",10,0.5\n"))
+        return path
 
 
 class FullReport(unittest.TestCase):
@@ -233,7 +264,9 @@ class FullReport(unittest.TestCase):
         if mode == "report":
             bw += 0.10
         key = min(4, max(case.tile_counts))
-        if task.profile == "wide" or (task.profile == "extended" and name != f"b2-k{key}-rail-c{key}"):
+        if task.profile == "wide" or (
+            task.profile == "extended" and name != f"b2-k{key}-rail-c{key}"
+        ):
             bw *= 0.2
         text = fixture(case, mode, bw)
         path = root / (token + ".txt")
@@ -244,7 +277,11 @@ class FullReport(unittest.TestCase):
             sha=sha(path),
             values=bench.parse(text, case, mode),
             binding=dict(
-                case=case.name, side=side, mode=mode, buf=item["buf"], xml=item["sides"][side]["xml"]
+                case=case.name,
+                side=side,
+                mode=mode,
+                buf=item["buf"],
+                xml=item["sides"][side]["xml"],
             ),
             ranks={str(i): 5 if mode == "check" else 0 for i in range(case.ranks)},
         )
@@ -278,7 +315,12 @@ class FullReport(unittest.TestCase):
             write(
                 path / "pair.json",
                 dict(
-                    buf=trial.buf, sides=sides, model="m", model_sha="fixture", rounds=1, changed=True
+                    buf=trial.buf,
+                    sides=sides,
+                    model="m",
+                    model_sha="fixture",
+                    rounds=1,
+                    changed=True,
                 ),
             )
 
@@ -302,19 +344,27 @@ class FullReport(unittest.TestCase):
         c = task.c
         _, _, _, identity = task.checked_benchmark()
         csvpath = task.session / "热图" / f"{c.nodes}x8-{c.op.upper()}.csv"
-        grid.grid(csvpath, c, {key: dict(events=[event()], end_us=240) for key in grid.FIELDS})
+        info = grid.grid(
+            csvpath,
+            c,
+            {
+                key: dict(events=[event()], end_us=240, evidence_kind=grid.SOURCE)
+                for key in grid.FIELDS
+            },
+        )
         capture = task.session / "events" / c.name
         binding.bind(capture / "binding.json", identity)
         for s, digest in identity["xml"].items():
-            write(capture / (s + "-model.json"), {})
             for i in range(5):
                 write(
                     capture / f"{s}-{i}.json",
                     dict(
                         uuid=digest,
                         repeat=i,
-                        capture=str(i),
-                        end_us=240 + i,
+                        capture=f"{s}-{i}",
+                        evidence_kind=grid.SOURCE,
+                        events=[event()],
+                        end_us=238 + i,
                         max_clock_error_us=0,
                         uncertain_inter=0,
                         binding_sha=sha(capture / "binding.json"),
@@ -324,7 +374,7 @@ class FullReport(unittest.TestCase):
             capture / "audit.json",
             dict(
                 csv_sha=sha(csvpath),
-                model="m",
+                **info,
                 binding=identity,
                 captures=binding.captures(capture, identity),
             ),

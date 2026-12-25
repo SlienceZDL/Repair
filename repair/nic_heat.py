@@ -6,7 +6,6 @@ from vericcl.execution.budget import StandaloneLease
 from vericcl.input.loader import load_request
 from vericcl.performance.initial import initial_cost_model
 from vericcl.topology import load_topology
-from vericcl.verification.online.model_publication import model_json
 from vericcl.xml.v5_lower import evaluate_program
 from vericcl.xml.v5_model import LoweringContext
 from vericcl.xml.v5_program import emit_native_xml
@@ -41,6 +40,7 @@ def decode(folder, case, name, buf):
         paths[k] = folder / "input" / (k + ".json")
         bind(paths[k], v)
     inputs = load_request(paths)
+    # v5 requires a cost model for program admission. No prediction is consumed by the heatmap.
     model = initial_cost_model(inputs)
     ctx = LoweringContext(inputs, load_topology(inputs), model, StandaloneLease.after(3600))
     storage, program = Replay(raw, case).native()
@@ -53,7 +53,7 @@ def decode(folder, case, name, buf):
         and (bundle.executable.round_bytes is None) == (shape["passes"] == 1),
         f"NICusage XML cannot be replayed: {name} {bundle.checks}",
     )
-    return inputs, bundle, model
+    return inputs, bundle
 
 
 def generate(session, case, folder, selected, identity, check):
@@ -70,23 +70,18 @@ def generate(session, case, folder, selected, identity, check):
         verify(session, case, identity)
         return
     bind(path / "binding.json", identity)
-    cases, series = {}, {}
+    cases = {}
     for side in SIDES:
         original = folder / (side + ".xml")
-        inputs, bundle, model = decode(path / side, case, selected[side], selected["buf"])
+        inputs, bundle = decode(path / side, case, selected[side], selected["buf"])
         require(
             bundle.xml_sha256 == identity["xml"][side] == sha(original),
             "trace differs from timing",
         )
-        bind(path / "nominal.json", model_json(model))
         bind(path / side / "sidecar.json", bundle.sidecar)
         cases[side] = inputs, bundle
-        replay = heat.modeled(bundle, inputs, model)
-        replay.update(origin=identity["model"], xml=identity["xml"][side])
-        series["model_" + side] = replay
-        bind(path / (side + "-model.json"), replay)
     bind(path / "metadata.json", metadata(path))
-    heat.collect(session, case, cases, series, check, identity)
+    heat.collect(session, case, cases, check, identity)
     verify(session, case, identity)
 
 
@@ -94,7 +89,6 @@ def metadata(path):
     return {
         str(f.relative_to(path)): sha(f)
         for f in [
-            path / "nominal.json",
             *(path / side / "sidecar.json" for side in SIDES),
             *(
                 path / side / "input" / (k + ".json")
