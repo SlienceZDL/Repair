@@ -18,6 +18,8 @@ from vericcl.verification.online.directed import (
     binding,
     check_binding,
     measured_envelopes,
+    qualified_component,
+    qualified_profile,
     sealed_version,
 )
 from vericcl.verification.online.model_publication import (
@@ -29,29 +31,28 @@ from vericcl.verification.online.model_publication import (
 from vericcl.verification.online.probe_jobs import _mode, execute_jobs, probe_buffsize
 from vericcl.xml.capacity import simple_payload_capacity
 
-from .plan import require
+from .plan import STEP_FLOOR, require
 
 
 def window(size, cap, unit):
-    # Symmetric when possible. At the buffer ceiling fit from below.
-    step = max(unit, size // (4 * unit) * unit)
-    start = max(unit, min(size - step, cap - 2 * step))
-    points = (start, start + step, start + 2 * step)
-    if size not in points:
-        points = (size - 2 * step, size - step, size)
-    require(0 < points[0] and points[-1] <= cap and size in points, "invalid refit window")
-    return points
+    # Keep both independent fits on the same physical doubling grid.
+    grid = tuple(1 << i for i in range(STEP_FLOOR.bit_length() - 1, cap.bit_length()))
+    require(
+        len(grid) >= 3 and size in grid and all(p % unit == 0 for p in grid), "invalid refit anchor"
+    )
+    start = max(0, min(grid.index(size) - 1, len(grid) - 3))
+    return grid[start : start + 3]
 
 
 def missing(job, model):
     size = job.payload_bytes
     if len(job.flows) == 1:
         cost = model.service_for(_service_key(job.flows[0]), size)
-        return not (cost and cost.source == "measured" and cost.qualified)
+        return not qualified_component(model, "service:" + _service_key(job.flows[0]), cost)
     vector = tuple(sorted(f.flow_id for f in job.flows))
     return not any(
         p.mode == vector
-        and p.source == "measured"
+        and qualified_profile(model, p)
         and p.min_bytes <= size
         and (p.max_bytes is None or size <= p.max_bytes)
         for p in model.profiles

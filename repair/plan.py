@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-PIN = "48a4168b25de1711ea60f63df57c7bccf9d23305"
+PIN = "9057c7a4f52636447b4157a0c28da159269f7ba3"
 BASE = Path("/root/repair-a100")
 SRC = BASE / "VeriCCL"
 MPI = Path("/usr/local/mpi")
@@ -15,6 +15,7 @@ LIB = BASE / "rt/build/lib"
 PY = BASE / "env/bin/python"
 BIN = BASE / "bin"
 M = 1 << 20
+STEP_FLOOR = 128 << 10
 SIZES = (4, 16, 64, 256, 1024, 2048)
 HOSTS = {2: ("gpu2", "gpu3"), 4: ("gpu0", "gpu1", "gpu2", "gpu3")}
 OPS = {"ag": "allgather", "ar": "allreduce"}
@@ -90,28 +91,37 @@ class Case:
     def cap(self):
         return 4 if self.op == "ag" else 16
 
+    @property
+    def tile_counts(self):
+        shard = self.total // (8 if self.op == "ar" else 1)
+        order = (1, 2, 4, 8, 16) if self.mib <= 16 else (8, 4, 16)
+        return tuple(k for k in order if shard // k >= STEP_FLOOR)
+
     def trials(self, profile):
         require(profile in PROFILES, "unknown profile")
         # Each independent solve keeps the same buffer for both sides.
         if profile == "pilot":
-            return [Trial(self.cap, 4)]
+            return [Trial(self.cap, 1 if self.mib == 4 else 4)]
         buffers = (
             (self.cap,) if profile == "standard" else ((4, 2, 1) if self.op == "ag" else (16, 8, 4))
         )
-        plan = [Trial(b, k) for b in buffers for k in (8, 4, 16)]
+        plan = [Trial(b, k) for b in buffers for k in self.tile_counts]
         if profile == "standard":
             return plan
         # Keep separate workflows for the historical shapes. The portfolio
         # alone may drop them before the external nccl-tests comparison.
         strategy = "rail" if self.op == "ag" else "tree"
         tiles = 8 if self.group == "ag-2x8" else 16
-        for width in (8, 4):
-            plan.append(Trial(self.cap, tiles, strategy, width))
+        if tiles in self.tile_counts:
+            for width in (8, 4):
+                plan.append(Trial(self.cap, tiles, strategy, width))
         if profile == "extended":
             families = ("rail",) if self.op == "ag" else ("tree", "rail")
             for b in buffers[:2]:
                 for family in families:
-                    for k, width in ((4, 4), (8, 4), (8, 8), (16, 4), (16, 8)):
+                    for k, width in ((1, 1), (2, 2), (4, 4), (8, 4), (8, 8), (16, 4), (16, 8)):
+                        if k not in self.tile_counts:
+                            continue
                         variant = Trial(b, k, family, width)
                         if variant not in plan:
                             plan.append(variant)
@@ -189,14 +199,21 @@ def environment(buf):
     )
 
 
+def step_grid(op, buf):
+    """A physical step ladder shared across all message sizes and both operators."""
+    require(op in OPS, "unknown operator")
+    cap = buf * M // 2
+    return [1 << i for i in range(STEP_FLOOR.bit_length() - 1, cap.bit_length())]
+
+
 def documents(c, buf, tiles, pilot=False, strategy="portfolio", width=0):
-    require(buf in (1, 2, 4, 8, 16) and buf <= c.cap and tiles in (4, 8, 16), "trial")
+    require(buf in (1, 2, 4, 8, 16) and buf <= c.cap and tiles in c.tile_counts, "trial")
     parts = tiles * (8 if c.op == "ar" else 1)
     piece = c.total // parts
     size = c.mib * M
     step = buf * M // 2
     passes = math.ceil(piece / step)
-    channels = [2, 4] if tiles == 4 else [2, 4, 8]
+    channels = [tiles] if tiles < 4 else [w for w in (2, 4, 8) if w <= tiles]
     if width:
         require(
             width in channels and strategy in (("rail",) if c.op == "ag" else ("rail", "tree")),
@@ -211,6 +228,7 @@ def documents(c, buf, tiles, pilot=False, strategy="portfolio", width=0):
     cal = dict(
         enabled=True,
         granularity="per_link",
+        payload_sizes=step_grid(c.op, buf),
         mode_policy="observed",
         mode_passes=2,
         mode_limit=16 * c.nodes,
@@ -274,7 +292,7 @@ def documents(c, buf, tiles, pilot=False, strategy="portfolio", width=0):
         symbolic=dict(enabled=True, loop_iterations=max(3, passes), max_hotspot_candidates=8),
         repair=dict(
             replay_selection=True,
-            refinement_factors=[2, 4],
+            refinement_factors=[f for f in (2, 4) if piece // f >= STEP_FLOOR],
             candidate_batch_size=4,
             analysis_batch_size=8,
             hotspot=dict(max_hotspots=8, bucket_count=64),

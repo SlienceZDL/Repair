@@ -58,11 +58,14 @@ class Matrix(unittest.TestCase):
     @patch.dict(os.environ, {"REPAIR_ON_SITE": "0"})
     def test_matrix(self):
         self.assertEqual(len(CASES), 24)
-        self.assertEqual(sum(len(c.trials("wide")) for c in CASES.values()), 264)
-        self.assertEqual(sum(len(c.trials("extended")) for c in CASES.values()), 576)
+        self.assertEqual(sum(len(c.trials("wide")) for c in CASES.values()), 260)
+        self.assertEqual(sum(len(c.trials("extended")) for c in CASES.values()), 564)
+        self.assertEqual(CASES["ag-4x8-4"].tile_counts, (1,))
+        self.assertEqual(CASES["ag-2x8-4"].tile_counts, (1, 2))
+        self.assertEqual(CASES["ar-4x8-4"].tile_counts, (1, 2, 4))
         for c in CASES.values():
             trials = c.trials("extended")
-            self.assertEqual(trials[:11], c.trials("wide"))
+            self.assertEqual(trials[: len(c.trials("wide"))], c.trials("wide"))
             self.assertEqual(len(trials), len({t.name for t in trials}))
             for t in trials:
                 b, k = t.buf, t.tiles
@@ -72,11 +75,14 @@ class Matrix(unittest.TestCase):
                     self.assertEqual(cfg["atom"]["strategies"]["symmetric_sketch"], t.strategy)
                 run, s = cfg["runtime"], cfg["sketch"]
                 size = s["hyperparameters"]["slice_size_bytes"]
+                self.assertGreaterEqual(size, 128 << 10)
+                for factor in s["repair"]["refinement_factors"]:
+                    self.assertGreaterEqual(size // factor, 128 << 10)
                 self.assertEqual(size * (k if c.op == "ag" else k * 8), c.total)
                 self.assertEqual(c.total * (c.ranks if c.op == "ag" else 1), c.mib * M)
                 self.assertLessEqual(b, c.cap)
                 self.assertEqual(int(run["environment"]["NCCL_BUFFSIZE"]), b * M)
-                self.assertLessEqual(set(s["solver"]["channel_candidates"]), {2, 4, 8})
+                self.assertLessEqual(set(s["solver"]["channel_candidates"]), {1, 2, 4, 8})
                 self.assertNotIn("mlx5_bond_0", run["environment"]["NCCL_IB_HCA"])
                 self.assertEqual(s["calibration"]["granularity"], "per_link")
                 self.assertTrue(s["symbolic"]["enabled"] and s["trace_and_measure"]["enabled"])
@@ -226,7 +232,8 @@ class FullReport(unittest.TestCase):
             bw -= 2
         if mode == "report":
             bw += 0.10
-        if task.profile == "wide" or (task.profile == "extended" and name != "b2-k4-rail-c4"):
+        key = min(4, max(case.tile_counts))
+        if task.profile == "wide" or (task.profile == "extended" and name != f"b2-k{key}-rail-c{key}"):
             bw *= 0.2
         text = fixture(case, mode, bw)
         path = root / (token + ".txt")
@@ -359,11 +366,11 @@ class FullReport(unittest.TestCase):
         self.assertFalse(read(tasks[0].decision_path)["winners"])
         trial = run.active_task(self.folder, tasks[0].c, "wide", {})
         self.assertEqual(trial.profile, "extended")
-        self.assertEqual(trial.selected()[0], "b2-k4-rail-c4")
+        self.assertEqual(trial.selected()[0], "b2-k2-rail-c2")
         trial.bench()
         trial.checked_benchmark()
         run.run_selection(tasks, execute)
-        self.assertEqual(trial.selected()[0], "b2-k4-rail-c4")
+        self.assertEqual(trial.selected()[0], "b2-k2-rail-c2")
 
     def test_unattainable(self):
         tasks = run.group_tasks(Task(self.folder, CASES["ag-4x8-64"], "standard", {}))
@@ -390,6 +397,12 @@ class FullReport(unittest.TestCase):
         write(base / "manifest.json", {})
         folder = base / "runs/main"
         ref = read(base / "reference.json")
+        calls = []
+
+        def observe(task, *, reuse):
+            calls.append((task.c.name, reuse))
+            FullReport.prepare(task)
+
         with (
             patch.object(run, "BASE", base),
             patch.object(run, "addresses", return_value={}),
@@ -398,7 +411,7 @@ class FullReport(unittest.TestCase):
             patch.object(site, "check_files"),
             patch.object(site, "ready", return_value={}),
             patch.object(site, "mpi_test"),
-            patch.object(Task, "solve", FullReport.prepare),
+            patch.object(Task, "solve", observe),
             patch.object(Task, "heat", lambda t: self.heat_fixture(t)),
         ):
             for phase in ("all", "assess", "export"):
@@ -406,6 +419,25 @@ class FullReport(unittest.TestCase):
                     run.main()
                 self.assertTrue(read(folder / "修复/assessment.json")["passed"])
                 self.assertFalse((base / "in-progress.json").exists())
+            ordered = sorted(CASES.values(), key=lambda c: (c.op, c.mib, -c.nodes))
+            self.assertEqual(calls, [(c.name, True) for c in ordered])
+            with patch.object(
+                sys,
+                "argv",
+                [
+                    "repair.run",
+                    "solve",
+                    "--profile",
+                    "pilot",
+                    "--case",
+                    "ag-2x8-64",
+                    "--session",
+                    "cold",
+                    "--fresh-calibration",
+                ],
+            ):
+                run.main()
+            self.assertEqual(calls[-1], ("ag-2x8-64", False))
         self.assertEqual(len(list(folder.glob("events/*/binding.json"))), 4)
         self.assertEqual(len(list(folder.glob("cases/*/selected/*.xml"))), 48)
 
@@ -446,7 +478,7 @@ class FullReport(unittest.TestCase):
             self.assertEqual(rows[0]["race_final_GBs"], "10.0")
         first = tasks[0].dir
         for base in ("formal/check", "race-1"):
-            path = first / base / "b4-k8" / "initial" / "result.json"
+            path = first / base / tasks[0].selected()[0] / "initial" / "result.json"
             record = read(path)
             for bad in (
                 {**record, "sha": "bad"},

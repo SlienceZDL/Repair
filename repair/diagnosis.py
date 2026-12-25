@@ -93,6 +93,25 @@ def stats(records):
 
 
 def diagnose(root):
+    projection = root / "reports/subtopology.json"
+    if projection.is_file():
+        doc = read(projection)
+        print(
+            "per_link_reuse",
+            json.dumps(
+                dict(
+                    status=doc["status"],
+                    source=doc.get("source"),
+                    parent=doc.get("parent"),
+                    reused_services=doc.get("services", 0),
+                    required_services=doc["required_services"],
+                    modes=doc.get("concurrent_modes", 0),
+                    checks=len(doc["checks"]),
+                    reason=doc.get("reason"),
+                    skipped=len(doc["skipped"]),
+                )
+            ),
+        )
     totals = Counter()
     for p in (root / "models/probe-sessions").glob("round-*/sample-filter.json"):
         for entry in read(p)["jobs"].values():

@@ -25,9 +25,12 @@ def locate(relative):
     )
     case = CASES[parts[3]]
     if len(parts) == 9:
+        # Old deployments allowed small-message trials with the same shapes
+        # as 64 MiB. Keep them readable for archival, never for reuse.
+        names = {t.name for c in (case, CASES[case.group + "-64"]) for t in c.trials("extended")}
         require(
             parts[2] == "cases"
-            and parts[4] in {t.name for t in case.trials("extended")}
+            and parts[4] in names
             and parts[5:8] == ("examples", "solve", "output")
             and re.fullmatch("s[0-9a-f]{14}", parts[-1]),
             "expected one solve run",

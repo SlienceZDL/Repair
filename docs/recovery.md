@@ -1,6 +1,6 @@
 # 恢复已结束的 2×8 AG 试跑
 
-适用于已在 gpu3 和 gpu2 部署过旧版的容器，VeriCCL 固定为 `48a4168`，旧会话为 `smoke`。第一次部署请看[部署页](setup.md)。本页的命令依次执行，任何一步失败都先停在该步。只在本人已获准且手动登录的容器内操作。实验文件、地址、凭据和归档留在现场，对外只允许手动复制获准的终端明文。
+适用于已部署旧版 VeriCCL `48a4168` 的容器。旧会话 `smoke` 失败后，依次执行下文步骤。**只升级已正常结束的部署**时，确认各机无活动任务、无遗留所有权、无 `in-progress.json` 后，执行第 2 节和第 3 节末尾的工作端更新，跳过针对失败任务的操作。随后使用[新会话](reuse.md)。第一次部署请看[部署页](setup.md)。任何一步失败都先停在该步。只在本人已获准且手动登录的容器内操作。实验文件、地址、凭据和归档留在现场，对外只允许手动复制获准的终端明文。
 
 旧版第二次校准会再次收集回放中出现的并发组合。逐流拟合和重复确认使测量数继续增加，可能在获取首条必需的原生轨迹前耗尽整轮 28,800 秒在线预算。`required_trace_incomplete` 与 `online budget exhausted` 同时出现时，先查预算。`poor_fit` 和 `needs_confirmation` 是逐流诊断，不能用其条数直接推算失败链路数。`coverage=partial` 也不等于原生轨迹缺失。
 
@@ -42,9 +42,10 @@ du -sh "$RUN"
 
 ## 2　更新控制端，保留旧清单
 
-仅从已核实的 Repair 源拉取代码。要求旧版构建曾通过校验，且当前运行库、Python、VeriCCL 与二进制均未变更。若代码已更新、清单已经重建，可从第 3 步继续。首次升级时记录打印的备份目录和提交号。
+两份代码一起升级。要求旧版构建曾通过校验，且当前运行库、Python、VeriCCL 与二进制均未变更。以下命令只拉取代码，核对目标提交继承自 `48a4168`。若两份代码和清单均已更新，可从第 3 步继续。记录打印的备份目录和提交号。私有库需要已有的只读权限。
 
 ```bash
+source /root/repair-a100/Repair/env.sh
 (
     set -eu
     cd "$BASE/Repair"
@@ -52,14 +53,28 @@ du -sh "$RUN"
     flock -n 9
     test "$(git remote get-url origin)" = https://github.com/SlienceZDL/Repair.git
     git diff --exit-code HEAD --
+    SRC="$BASE/VeriCCL"
+    PIN=9057c7a4f52636447b4157a0c28da159269f7ba3
+    test "$(git -C "$SRC" rev-parse HEAD)" = 48a4168b25de1711ea60f63df57c7bccf9d23305
+    git -C "$SRC" diff --exit-code HEAD --
     "$PY" -m repair.site files gpu3
+    if ! git -C "$SRC" cat-file -e "$PIN^{commit}" 2>/dev/null; then
+        git -C "$SRC" fetch --no-tags https://github.com/SlienceZDL/VeriCCL.git \
+            refs/heads/feature/v5-subtopology-calibration
+    fi
+    git -C "$SRC" merge-base --is-ancestor HEAD "$PIN"
+    backup=$(mktemp -d "$BASE/kit-backup.XXXXXXXX")
+    echo "$backup"
+    git rev-parse HEAD | tee "$backup/repair.before"
+    git -C "$SRC" rev-parse HEAD | tee "$backup/vericcl.before"
     git pull --ff-only origin main
     git rev-parse HEAD
+    test "$("$PY" -c 'from repair.plan import PIN; print(PIN)')" = "$PIN"
+    git -C "$SRC" switch --detach "$PIN"
+    git -C "$SRC" diff --exit-code HEAD --
     source ./env.sh
     "$PY" -m unittest discover -s tests
     "$PY" -m repair.check
-    backup=$(mktemp -d "$BASE/kit-backup.XXXXXXXX")
-    echo "$backup"
     mv "$BASE/manifest.json" "$backup/"
     if [[ -f "$BASE/stage.tar" ]]; then mv "$BASE/stage.tar" "$backup/"; fi
     "$PY" -m repair.site manifest
@@ -96,7 +111,7 @@ with (BASE / "controller.lock").open("a") as lock:
 PY
 ```
 
-仅对曾经成功部署且已核对身份的 gpu2 执行增量更新。它先校验旧清单与旧程序，随后从 gpu3 单向复制新版脚本和清单，原文件保存在 gpu2 的 `kit-backup.*/old/`。旧 `runs`、所有权记录、动态库和 CUDA 构建保持原位。遇到校验不符请保留备份，核对两个节点的版本和原生文件，停止启动任务。新工作端使用 `stage`，不要对已有目录再次执行 `stage`。若四机实验还要使用已部署同一原生栈的 gpu0 或 gpu1，确认空闲后逐台运行相同的 `refresh` 命令，改为该工作端的名称。
+仅对曾经成功部署且已核对身份的 gpu2 执行增量更新。它先校验旧清单与旧程序，随后从 gpu3 单向复制新版脚本和清单。本次允许升级的 VeriCCL 文件限于 [site.py](../repair/site.py) 中 `CORE_UPGRADE` 列出的 8 个 Python 模块。原文件保存在工作端 `kit-backup.*/old/` 和 `kit-backup.*/old-core/` 下。旧 `runs`、所有权记录、动态库和 CUDA 构建保持原位。遇到校验不符请保留备份，核对两个节点的版本和原生文件，停止启动任务。新工作端使用 [stage](setup.md)，不要对已有目录再次执行 `stage`。若四机实验还要使用已部署同一原生栈的 gpu0 或 gpu1，确认空闲后逐台运行相同的 `refresh` 命令，改为该工作端的名称。
 
 ```bash
 "$PY" -m repair.site refresh gpu2

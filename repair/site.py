@@ -55,6 +55,17 @@ TAR = (
     "manifest.json",
 )
 GIB = 1 << 30
+PREVIOUS_CORE = "48a4168b25de1711ea60f63df57c7bccf9d23305"
+CORE_UPGRADE = (
+    "VeriCCL/vericcl/cli/lifecycle.py",
+    "VeriCCL/vericcl/cli/main.py",
+    "VeriCCL/vericcl/planner/parameters.py",
+    "VeriCCL/vericcl/verification/online/component_fitting.py",
+    "VeriCCL/vericcl/verification/online/directed.py",
+    "VeriCCL/vericcl/verification/online/probe_jobs.py",
+    "VeriCCL/vericcl/verification/online/subtopology.py",
+    "VeriCCL/vericcl/workflow_v5.py",
+)
 
 
 def command(argv, timeout=30):
@@ -239,7 +250,7 @@ def refresh(host):
             print(host, "already current")
             return
         bundle = Path(tmp) / "kit-update.tar"
-        entries = [name for name in fingerprint() if name.startswith("Repair/")]
+        entries = [name for name in fingerprint() if name.startswith("Repair/") or name in CORE_UPGRADE]
         command(["tar", "-C", BASE, "-cf", bundle, "manifest.json", *entries])
         pre = """set -eu
 cd /root/repair-a100
@@ -263,15 +274,36 @@ echo "$2  manifest.json" | sha256sum -c -
 backup=$(mktemp -d kit-backup.XXXXXXXX)
 mv kit-update.tar "$backup/"
 tar -xf "$backup/kit-update.tar" -C "$backup"
-env/bin/python -I - "$backup/manifest.json" <<'PY'
-import json, sys
-def stack(path):
-    with open(path) as f:
-        manifest = json.load(f)
-    files = {k:v for k,v in manifest["files"].items() if not k.startswith("Repair/")}
-    return manifest["vericcl"], files
-if stack("manifest.json") != stack(sys.argv[1]):
+env/bin/python -I - "$backup" "$3" "$4" "$5" <<'PY'
+import hashlib, json, shutil, sys
+from pathlib import Path
+backup = Path(sys.argv[1])
+old = json.loads(Path("manifest.json").read_text())
+new = json.loads((backup / "manifest.json").read_text())
+upgrade = set()
+if old["vericcl"] != new["vericcl"]:
+    if (old["vericcl"], new["vericcl"]) != (sys.argv[2], sys.argv[3]):
+        sys.exit("unsupported core revision")
+    upgrade = set(json.loads(sys.argv[4]))
+def unchanged(manifest):
+    return {k:v for k,v in manifest["files"].items() if not k.startswith("Repair/") and k not in upgrade}
+if unchanged(old) != unchanged(new):
     sys.exit("native stack changed, old deployment preserved")
+for name in upgrade:
+    p = Path(name)
+    if p.resolve() != Path.cwd() / p or p.is_symlink() or not p.parent.is_dir():
+        sys.exit("unsafe core destination")
+    if p.exists() != (name in old["files"]) or (p.exists() and not p.is_file()):
+        sys.exit("unexpected core file")
+    if hashlib.sha256((backup / p).read_bytes()).hexdigest() != new["files"][name]:
+        sys.exit("changed core payload")
+for name in sorted(upgrade):
+    p = Path(name)
+    if p.exists():
+        dst = backup / "old-core" / p
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, dst)
+    (backup / p).replace(p)
 PY
 mkdir "$backup/old"
 mv Repair/repair manifest.json "$backup/old/"
@@ -280,7 +312,18 @@ mv "$backup/Repair/repair" "$backup/Repair/transport" Repair/
 mv "$backup/manifest.json" .
 echo "$backup"
 """
-        print(host, remote(host, ["bash", "-c", swap, "refresh", sha(bundle), old]), flush=True)
+        args = [
+            "bash",
+            "-c",
+            swap,
+            "refresh",
+            sha(bundle),
+            old,
+            PREVIOUS_CORE,
+            PIN,
+            json.dumps(CORE_UPGRADE),
+        ]
+        print(host, remote(host, args), flush=True)
         require(worker(host, "site", "files", host) == sha(BASE / "manifest.json"), "refresh mismatch")
         print(host, "verified", flush=True)
 
@@ -371,7 +414,7 @@ def inspect(host, full):
     )
     if not full:
         return dict(ip=ip, ids=ids)
-    from vericcl.verification.online.remote import physical_cores
+    from vericcl.verification.online.remote import physical_cores, rdma_inventory
 
     require(
         Path("/proc/sys/kernel/random/boot_id").is_file() and physical_cores() >= 8,
@@ -387,14 +430,27 @@ def inspect(host, full):
         len(gpu_rows) == 8 and all(r[1:9].count("NV12") == 7 for r in gpu_rows),
         "unexpected NVLink matrix",
     )
+    bonds = {}
     for i in range(1, 5):
         net = Path(f"/sys/class/net/bond{i}")
         port = Path(f"/sys/class/infiniband/mlx5_bond_{i}/ports/1")
         verify_bond(i, net, port)
+        bonds[str(i)] = dict(
+            gid=(port / "gids/3").read_text().strip(),
+            slaves=sorted((net / "bonding/slaves").read_text().split()),
+        )
     with socket.socket() as s:
         s.bind((ip, 39517))
     return dict(
-        ip=ip, ids=ids, driver=driver, cores=physical_cores(), manifest=check_files(), topo=topo
+        ip=ip,
+        ids=ids,
+        driver=driver,
+        cores=physical_cores(),
+        manifest=check_files(),
+        topo=topo,
+        boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+        bonds=bonds,
+        rdma=rdma_inventory(),
     )
 
 

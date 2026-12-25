@@ -134,7 +134,17 @@ class Space(unittest.TestCase):
         for f in entries[1:]:
             (controller / f).write_text("wrapper")
         base = {"vericcl": site.PIN, "files": {"binary": "same"}}
-        write(worker / "manifest.json", dict(base, kit="old"))
+        prior = {"vericcl": site.PREVIOUS_CORE, "files": {"binary": "same"}}
+        for name in site.CORE_UPGRADE:
+            entries.append(name)
+            for root in (controller, worker):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if root == worker and name.endswith("/subtopology.py"):
+                    continue
+                path.write_text(root.name)
+                (prior if root == worker else base)["files"][name] = site.sha(path)
+        write(worker / "manifest.json", dict(prior, kit="old"))
         write(controller / "manifest.json", dict(base, kit="new"))
 
         def remote(host, argv):
@@ -155,6 +165,7 @@ class Space(unittest.TestCase):
 
         with (
             patch.object(site, "BASE", controller),
+            patch.object(site, "PREVIOUS_CORE", prior["vericcl"]),
             patch.object(site, "controller"),
             patch.object(site, "destination"),
             patch.object(site, "check_files"),
@@ -169,6 +180,12 @@ class Space(unittest.TestCase):
             (controller / "in-progress.json").unlink()
             site.refresh("gpu2")
             site.refresh("gpu2")
+            for name in site.CORE_UPGRADE:
+                self.assertEqual((worker / name).read_text(), controller.name)
+                if name in prior["files"]:
+                    self.assertEqual(
+                        next(worker.glob(f"kit-backup.*/old-core/{name}")).read_text(), worker.name
+                    )
             write(controller / "manifest.json", dict(base, files={"binary": "changed"}))
             with self.assertRaises(subprocess.CalledProcessError):
                 site.refresh("gpu2")

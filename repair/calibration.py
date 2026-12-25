@@ -8,7 +8,11 @@ from vericcl.execution.budget import BudgetExhausted
 from vericcl.execution.events import emit_event
 from vericcl.topology import load_topology
 from vericcl.verification.online.campaign import run_calibration
-from vericcl.verification.online.directed import _order_modes, directed_jobs
+from vericcl.verification.online.directed import (
+    _order_modes,
+    directed_jobs,
+    qualified_component,
+)
 from vericcl.verification.online.probe_jobs import ProbeContext, payload_sizes
 from vericcl.workflow_v5 import PrimaryWorkflow, _channel_cap
 
@@ -52,7 +56,7 @@ def services_missing(bundle, model):
     missing = []
     for key, size in sorted(used):
         cost = model.service_for(key, size)
-        if not (cost and cost.qualified and cost.source == "measured"):
+        if not qualified_component(model, "service:" + key, cost):
             missing.append((key, size))
     return used, missing
 

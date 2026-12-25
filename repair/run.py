@@ -93,13 +93,13 @@ class Task:
 
         return pair(self.dir / name, self.c, *self.trials[name].args(self.profile))
 
-    def solve(self):
+    def solve(self, *, reuse=True):
         from .solve import solve
 
         for name, trial in self.trials.items():
             if not (self.dir / name / "pair.json").exists():
                 self.check()
-            solve(self.dir / name, self.c, *trial.args(self.profile))
+            solve(self.dir / name, self.c, *trial.args(self.profile), reuse=reuse)
 
     def time(self, base, name, side, mode):
         return bench.launch(
@@ -411,6 +411,11 @@ def main():
     p.add_argument("--profile", choices=PROFILES, default="wide")
     p.add_argument("--nodes", type=int, choices=[2, 4])
     p.add_argument("--case", choices=list(CASES), action="append")
+    p.add_argument(
+        "--fresh-calibration",
+        action="store_true",
+        help="disable reuse for new solves, including selection extensions",
+    )
     args = p.parse_args()
     require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,31}", args.session), "session name")
     cases = cases_for(args)
@@ -485,7 +490,10 @@ def main():
             write(
                 active, dict(session=args.session, phase=phase, case=task.c.name, profile=task.profile)
             )
-            getattr(task, phase)()
+            if phase == "solve":
+                task.solve(reuse=not args.fresh_calibration)
+            else:
+                getattr(task, phase)()
             active.unlink()
 
         for phase in phases:
@@ -494,7 +502,8 @@ def main():
                     [Task(folder, c, args.profile, inventories[c.nodes]) for c in cases], execute
                 )
                 continue
-            for c in cases:
+            order = sorted(cases, key=lambda c: (c.op, c.mib, -c.nodes)) if phase == "solve" else cases
+            for c in order:
                 if phase == "heat" and c.mib != 64:
                     continue
                 ctor = Task if phase == "solve" else active_task

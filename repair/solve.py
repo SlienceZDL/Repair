@@ -23,6 +23,7 @@ from .plan import (
     HOSTS,
     OPS,
     PIN,
+    STEP_FLOOR,
     M,
     addresses,
     documents,
@@ -51,7 +52,8 @@ def check_xml(path, case, buf):
     )
     width = int(a.get("nchannels"))
     require(
-        width in (2, 4, 8) and all(0 <= int(t.get("chan")) < width for t in a.iter("tb")),
+        (width in (2, 4, 8) or (width == 1 and case.mib <= 16))
+        and all(0 <= int(t.get("chan")) < width for t in a.iter("tb")),
         "invalid channel count",
     )
     require(
@@ -60,6 +62,7 @@ def check_xml(path, case, buf):
     )
     piece = d // n
     step = min(piece, buf * M // 2)
+    require(step >= STEP_FLOOR and piece % step == 0, "XML outside calibrated step domain")
     return dict(
         channels=width,
         chunks=n,
@@ -71,6 +74,13 @@ def check_xml(path, case, buf):
 
 
 class Observation(CalibratedWorkflow):
+    def _eligible_channels(self, bundle):
+        if not super()._eligible_channels(bundle) or bundle.program is None:
+            return False
+        d = self.original.size_accounting["nccl_tests_size_bytes"]
+        # Apply the same XML policy before selecting an incumbent and at readback.
+        return bundle.program.channels in (2, 4, 8) or (bundle.program.channels == 1 and d <= 16 * M)
+
     # Preserve the admission point and capture its trace before performance tuning.
     def tuning(self):
         require(self.best and self.best.can_execute and self.best_trace, "missing initial admission")
@@ -127,7 +137,7 @@ def validate_measurement(bundle, model, case):
     )
 
 
-def solve(root, case, buf, tiles, pilot, strategy="portfolio", width=0):
+def solve(root, case, buf, tiles, pilot, strategy="portfolio", width=0, *, reuse=False):
     """Only a fully sealed pair is eligible for the independent selection stage."""
     root.mkdir(parents=True, exist_ok=True)
     if (root / "pair.json").is_file():
@@ -140,6 +150,11 @@ def solve(root, case, buf, tiles, pilot, strategy="portfolio", width=0):
     )
     print("VeriCCL", ctx.root, flush=True)
     flow = Observation(inputs, ctx)
+    if reuse:
+        from .reuse import sources
+
+        # Lazy discovery. Nominal synthesis must never see an online model.
+        flow.services.subtopology_sources = sources(root, case, buf)
     if os.getenv("REPAIR_ON_SITE") == "1":
         from .native import GuardedProbe, GuardedSchedule
 
@@ -197,6 +212,22 @@ def solve(root, case, buf, tiles, pilot, strategy="portfolio", width=0):
         refits=flow.refits,
         sides={},
     )
+    reuse_report = ctx.root / "reports/subtopology.json"
+    if reuse_report.is_file():
+        audit = read(reuse_report)
+        meta["reuse"] = {k: v for k, v in audit.items() if k not in ("checks", "skipped")}
+        meta["reuse"].update(check_count=len(audit["checks"]), report_sha=sha(reuse_report))
+        print(
+            "reuse",
+            audit["status"],
+            audit.get("source"),
+            audit.get("services", 0),
+            "/",
+            audit["required_services"],
+            "checks",
+            len(audit["checks"]),
+            flush=True,
+        )
     for f in sorted((ctx.root / "reports").glob("per-link-*.json")):
         detail = read(f)
         meta["calibration"].append(

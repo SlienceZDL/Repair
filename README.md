@@ -1,6 +1,6 @@
 # VeriCCL 修复前后实验 · A100 2×8 / 4×8
 
-这套教程在已有的授权容器内，从设备标称参数开始，完成 **初始合成 → 在线逐链路测算与校准 → 验证 → 局部求解修复 → 实机选优 → 独立测量与绘图**。VeriCCL 固定为 [48a4168](https://github.com/SlienceZDL/VeriCCL/commit/48a4168b25de1711ea60f63df57c7bccf9d23305)。本仓库提供调用程序、测试、教程和[六份历史参考文件](references/README.md)。需要独立读取该提交的权限。
+这套教程在已有的授权容器内，从设备标称参数开始，完成 **初始合成 → 在线逐链路测算与校准 → 验证 → 局部求解修复 → 实机选优 → 独立测量与绘图**。VeriCCL 基于 `48a4168`，本版固定为 [9057c7a](https://github.com/SlienceZDL/VeriCCL/commit/9057c7a4f52636447b4157a0c28da159269f7ba3)。本仓库提供调用程序、测试、教程和[六份历史参考文件](references/README.md)。需要独立读取该提交的权限。
 
 | 项目 | 实验设计 |
 |---|---|
@@ -14,6 +14,8 @@
 **执行顺序**　[部署和身份核对](docs/setup.md) → [试跑和核对参考列](docs/run.md) → [联合选优与独立验收](docs/selection.md) → [实验口径和适用边界](docs/method.md)。首次运行请通读部署页，使用隔离的 Python 3.12。现场命令均由操作者在已有授权容器内运行。gpu3 自动读取仓库内的参考表，无需手工粘贴。
 
 **已部署旧版或试跑超时**　请先读[升级、压缩旧会话和重试](docs/recovery.md)。新版逐链路校准会过滤异常计时、独立补测拟合缺口，限制并发组合数，并为原生验证预留时间。每次求解结束并核实资源释放后，在本容器内无损压缩原始大文件。
+
+**跨规模和跨消息量复用**　同一会话内自动查找同算子、同缓冲的已封存模型。四机可用时，求解器按同算子、同总量先做四机再做双机。gpu2 和 gpu3 上仍会核验设备、抽测并补齐缺口。单步从 128 KiB 开始逐次翻倍，测点独立于总消息量。默认 AG 测到 2 MiB，AR 包含 2 MiB 并测到 8 MiB。小消息优先少切分，修复阶段保持 128 KiB 下限。参见[运行示例、复用判据和回执](docs/reuse.md)。
 
 ## 参考文件
 
@@ -42,7 +44,7 @@ cases/<组名>-<MiB>/selected/{initial.xml,final.xml,initial.sidecar.json,final.
 
 ## 已部署后的正式命令
 
-完成 [部署](docs/setup.md)、[试跑和参考值核对](docs/run.md) 后，在四机独占窗口内执行。`main` 是一次实验的会话名。默认先运行 264 组完整合成，只有选优无解的组追加搜索，总上限 576 组。
+完成 [部署](docs/setup.md)、[试跑和参考值核对](docs/run.md) 后，在四机独占窗口内执行。`main` 是一次实验的会话名。默认先运行 260 组完整合成，只有选优无解的组追加搜索，总上限 564 组。
 
 ```bash
 source /root/repair-a100/Repair/env.sh
@@ -68,6 +70,7 @@ source /root/repair-a100/Repair/env.sh
 |---|---|
 | [build.sh](build.sh) · [env.sh](env.sh) · [site.py](repair/site.py) | 私有构建、容器内环境、单向分发、MPI 布局与资源检查 |
 | [plan.py](repair/plan.py) · [check.py](repair/check.py) | 生成四份输入并通过固定版 VeriCCL 核对参数域和探测粒度 |
+| [reuse.py](repair/reuse.py) · [复用说明](docs/reuse.md) | 从同一部署筛选来源，核对设备子集和单步实测覆盖 |
 | [calibration.py](repair/calibration.py) · [native.py](repair/native.py) · [refit.py](repair/refit.py) | 逐链路主测、并发组合预算、离群值过滤和独立补测 |
 | [space.py](repair/space.py) · [diagnosis.py](repair/diagnosis.py) · [archive.py](repair/archive.py) | 定位拟合缺口，检查、压缩、校验和恢复关闭的会话 |
 | [solve.py](repair/solve.py) | 在原工作流进入 tuning 前取 Initial，读取已接受的 Final 并回验 |

@@ -3,7 +3,7 @@
 import tempfile
 from pathlib import Path
 
-from .plan import CASES, M, make_inputs, require
+from .plan import CASES, STEP_FLOOR, M, make_inputs, require, step_grid
 
 
 def check_startup(root):
@@ -66,7 +66,15 @@ def check():
                 sizes = payload_sizes(ctx)
                 cap = b * M // 2
                 require(
-                    len(sizes) >= 3 and min(piece, cap) in sizes and max(sizes) <= cap,
+                    sizes == tuple(step_grid(c.op, b))
+                    and sizes[0] == STEP_FLOOR
+                    and all(a * 2 == b for a, b in zip(sizes[:-1], sizes[1:], strict=True))
+                    and all(
+                        min(piece // factor, cap) in sizes
+                        for factor in (1, *sk["repair"]["refinement_factors"])
+                    )
+                    and min(2 * M, cap) in sizes
+                    and max(sizes) == cap,
                     "probe granularity",
                 )
                 if c.group not in done:
@@ -78,7 +86,7 @@ def check():
                     print(c.group, len(top.links), "directions", len(singles), "service keys")
                     done.add(c.group)
                 n += 1
-    require(n == 576, "incomplete matrix")
+    require(n == 564, "incomplete matrix")
     print(n, "validated configurations (CPU only)")
 
 

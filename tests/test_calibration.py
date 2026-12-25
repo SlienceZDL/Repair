@@ -101,8 +101,8 @@ class Pilot(unittest.TestCase):
         self.assertIn(self.concurrent, modes)
         self.assertNotIn(giant, modes)
         jobs = list(directed_jobs(self.probes, modes, ensure_base=True))
-        self.assertEqual(payload_sizes(self.probes), (262144, 524288, 1048576))
-        self.assertEqual(len(jobs), 3 * (144 + 32))
+        self.assertEqual(payload_sizes(self.probes), tuple(1 << i for i in range(17, 22)))
+        self.assertEqual(len(jobs), 5 * (144 + 32))
         for m in modes:
             self.assertEqual(
                 {j.payload_bytes for j in jobs if j.flows == m}, set(payload_sizes(self.probes))
@@ -129,6 +129,7 @@ class Pilot(unittest.TestCase):
         response = {}
         for job in jobs:
             self.assertEqual(job.launches, 12)
+            self.assertIn(job.payload_bytes, payload_sizes(self.probes))
             rows = native_rows(job, number)
             if job.flows in (self.direct, self.concurrent):
                 for row in rows:
@@ -174,12 +175,12 @@ class Pilot(unittest.TestCase):
 
     def test_bad_fit_then_clean_independent_refits(self):
         self.calibration(False)
-        self.assertEqual([r["accepted"] for r in self.flow.refits], [3, 3])
+        self.assertEqual([r["accepted"] for r in self.flow.refits], [5, 5])
         for b in payload_sizes(self.probes):
             c = self.flow.model.service_for("link:0:1", b)
             self.assertEqual((c.min_bytes, c.max_bytes, c.source), (b, b, "measured"))
         self.assertEqual(self.flow.model.service_for("link:0:1", 777776).source, "initial")
-        self.assertEqual(len([p for p in self.flow.model.profiles if len(p.mode) == 2]), 3)
+        self.assertEqual(len([p for p in self.flow.model.profiles if len(p.mode) == 2]), 5)
 
     def test_bad_independent_refits_rejected(self):
         self.calibration(True)
@@ -190,7 +191,7 @@ class Pilot(unittest.TestCase):
     def test_entire_size_outlier_gets_two_new_executions(self):
         self.calibration("isolated")
         for audit in self.flow.refits:
-            self.assertEqual(audit["accepted"], 3)
+            self.assertEqual(audit["accepted"], 5)
             for row in plan.read(self.ctx.root / audit["report"])["windows"]:
                 spike = row["isolated_spike"]
                 self.assertTrue(spike["replaced"])

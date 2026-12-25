@@ -2,7 +2,7 @@
 set -euo pipefail
 source /root/repair-a100/Repair/env.sh
 cd "$BASE/VeriCCL"
-[[ $(git rev-parse HEAD) == 48a4168b25de1711ea60f63df57c7bccf9d23305 ]]
+[[ $(git rev-parse HEAD) == 9057c7a4f52636447b4157a0c28da159269f7ba3 ]]
 git diff --exit-code HEAD -- >/dev/null
 "$CUDA_HOME/bin/nvcc" --version | grep 'release 12.4'
 "$MPI/bin/mpirun" --version | grep '4.1.5'
