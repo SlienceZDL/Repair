@@ -5,13 +5,15 @@
 | 项目 | 实验设计 |
 |---|---|
 | 算子 | AllGather（AG）和 AllReduce（AR，sum），float32，in-place |
-| 规模 | gpu1 + gpu2 共 16 个 rank，gpu0 + gpu1 + gpu2 + gpu3 共 32 个 rank，每卡一个进程 |
+| 规模 | gpu2 + gpu3 共 16 个 rank，gpu0 + gpu1 + gpu2 + gpu3 共 32 个 rank，每卡一个进程 |
 | 带宽 | 每组 4、16、64、256、1024、2048 MiB，24 对 XML，正式报告取 nccl-tests 第 11 列 algbw 的三次中位数 |
 | 性能验收 | 每档 Final 相对 `A100-Algbw.md` 对应的 VeriCCL 值偏差不超过 ±5%。在每个算子和规模内，Initial、Final 两列均须随 size 严格递增 |
 | 热图 | 四组各自复用带宽实验选定且正式计时的 64 MiB XML 对和缓冲设置，每侧取 5 条完整轨迹中总时长居中的一条。CSV 同存实测和模型，PDF 并排显示实测 Initial / Final |
-| 控制端 | gpu3 容器。双机时 gpu3 仅负责启动、CPU 求解及保存证据。四机时它也参加 GPU 通信 |
+| 控制端 | gpu3 容器负责启动、CPU 求解和保存证据，双机与四机都使用其全部 8 张 GPU |
 
 **执行顺序**　[部署和身份核对](docs/setup.md) → [试跑和核对参考列](docs/run.md) → [联合选优与独立验收](docs/selection.md) → [实验口径和适用边界](docs/method.md)。首次运行请通读部署页，使用隔离的 Python 3.12。现场命令均由操作者在已有授权容器内运行。gpu3 自动读取仓库内的参考表，无需手工粘贴。
+
+**已部署旧版或试跑超时**　请先读[升级、压缩旧会话和重试](docs/recovery.md)。新版逐链路校准会过滤异常计时、独立补测拟合缺口，限制并发组合数，并为原生验证预留时间。每次求解结束并核实资源释放后，在本容器内无损压缩原始大文件。
 
 ## 参考文件
 
@@ -66,6 +68,8 @@ source /root/repair-a100/Repair/env.sh
 |---|---|
 | [build.sh](build.sh) · [env.sh](env.sh) · [site.py](repair/site.py) | 私有构建、容器内环境、单向分发、MPI 布局与资源检查 |
 | [plan.py](repair/plan.py) · [check.py](repair/check.py) | 生成四份输入并通过固定版 VeriCCL 核对参数域和探测粒度 |
+| [calibration.py](repair/calibration.py) · [native.py](repair/native.py) · [refit.py](repair/refit.py) | 逐链路主测、并发组合预算、离群值过滤和独立补测 |
+| [space.py](repair/space.py) · [diagnosis.py](repair/diagnosis.py) · [archive.py](repair/archive.py) | 定位拟合缺口，检查、压缩、校验和恢复关闭的会话 |
 | [solve.py](repair/solve.py) | 在原工作流进入 tuning 前取 Initial，读取已接受的 Final 并回验 |
 | [targets.py](repair/targets.py) · [selection.py](repair/selection.py) · [compare.py](repair/compare.py) | 核验参考列、六档联合选择、复测验收和本机核对 |
 | [binding.py](repair/binding.py) | 核对 64 MiB 带宽和轨迹是否使用同一对 XML |

@@ -7,7 +7,6 @@ from collections import defaultdict
 from vericcl.execution.budget import StandaloneLease
 from vericcl.execution.context import RunContext, finalize_run
 from vericcl.execution.status import RunResult
-from vericcl.live.native import NativeScheduleDriver
 from vericcl.performance.rounds import expand
 from vericcl.performance.simulation import predict
 from vericcl.verification.online import trace_format as fmt
@@ -16,8 +15,10 @@ from vericcl.xml.trace_sidecar import build_v5_trace_sidecar
 
 from .binding import bind, captures, check_heat
 from .grid import grid
+from .native import GuardedSchedule as NativeScheduleDriver
 from .plan import M, read, require, sha, write
 from .solve import restore, validate_measurement
+from .space import after_run
 
 
 def geometry(bundle, inputs):
@@ -199,6 +200,7 @@ def capture(root, bundle, inputs, repeat):
         finalize_run(ctx, RunResult(True, "completed", stop_reason="capture")).complete,
         "storage failure",
     )
+    after_run(ctx)
     return data
 
 

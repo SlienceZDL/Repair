@@ -4,7 +4,7 @@
 
 ## 1.1 核对现场
 
-原环境记录是一个快照。gpu1 和 gpu2 当时各有 8 张空闲卡，gpu0 卡忙且根盘已满，gpu3 的 0、1 号卡被占用。gpu0 可以推迟到四机阶段再部署。确认有独立空间再建目录。gpu3 当控制端也需要专属 CPU、磁盘、控制端网络和读取现场状态的授权。
+原环境记录是一个快照。gpu1 和 gpu2 当时各有 8 张空闲卡，gpu0 卡忙且根盘已满，gpu3 的 0、1 号卡被占用。当前双机组合为 gpu2 和 gpu3，需要两台均获准使用完整 8 卡。gpu0 和 gpu1 可以推迟到四机阶段再部署。确认有独立空间再建目录。gpu3 当控制端也需要专属 CPU、磁盘、控制端网络和读取现场状态的授权。
 
 | 核对点 | 本教程采用的设置 |
 |---|---|
@@ -41,7 +41,7 @@ done
 
 检查容器的 GPU、RDMA 设备及 memlock 配额是否已授权且满足作业需要，核对 GID 3 映射的 IPv4 地址属于对应的 bond，确认不同节点的 GID 可互通。`/sys/class/net/bondX/speed` 应为 `200000`，RDMA 端口 `rate` 可能仅报单口 100G。确认没有会干扰实验的 `/etc/nccl.conf`、`~/.nccl.conf` 或登录脚本预置。若有冲突，保留现场并暂停。请勿直接修改这些文件。若 GPU 被分配给他人，即使空闲检测通过也不能运行。
 
-控制端至少保留 32 GiB、分发前工作端至少 16 GiB、运行时工作端至少 12 GiB。它们是脚本的停止阈值。完整批次的轨迹、逐次探测和审计文件可能远大于阈值。建议先为控制端留出至少 100 GiB，用试跑的 `du` 增量估算正式批次并预留余量。任何阶段磁盘低于阈值都应停止新任务。
+控制端至少保留 32 GiB、分发前工作端至少 16 GiB、运行时工作端至少 12 GiB。它们是脚本的停止阈值。完整批次的轨迹、逐次探测和审计文件可能远大于阈值。首次试跑前检查所有参与磁盘。运行过程中记录峰值，结束归档后用 `du` 估算单次净增量，再为各批次预留空间。预留量要覆盖下一次归档前的全部原始写入。任何阶段磁盘低于阈值都应停止新任务。
 
 ## 1.2 每台容器自行建立身份标记
 
@@ -95,11 +95,11 @@ with open("hosts.json","x") as f: json.dump(a,f)
 '
 ```
 
-内部 SSH 使用已有容器端口 17997，必须由管理员或用户预先通过可信渠道核对密钥，保证 gpu3 对参与容器的 `[IPv4]:17997` 已有可信记录和非交互认证。程序通过 `transport/ssh`、`transport/scp` 和 Open MPI 的 rsh agent 固定端口，强制 BatchMode 和 StrictHostKeyChecking，忽略原有 SSH 重定向和旧 FQDN。使用默认身份文件或已授权的本地代理，禁止转发代理。不要将私钥复制到程序目录。若配置只对别名有效，先在批准的登录环境解决直接 IP 认证。仅当目标 IP 和端口已确认为容器入口才可测试，例如把变量替换成已核实的 gpu1 管理地址。
+内部 SSH 使用已有容器端口 17997，必须由管理员或用户预先通过可信渠道核对密钥，保证 gpu3 对参与容器的 `[IPv4]:17997` 已有可信记录和非交互认证。程序通过 `transport/ssh`、`transport/scp` 和 Open MPI 的 rsh agent 固定端口，强制 BatchMode 和 StrictHostKeyChecking，忽略原有 SSH 重定向和旧 FQDN。使用默认身份文件或已授权的本地代理，禁止转发代理。不要将私钥复制到程序目录。若配置只对别名有效，先在批准的登录环境解决直接 IP 认证。仅当目标 IP 和端口已确认为容器入口才可测试，例如把变量替换成已核实的 gpu2 管理地址。
 
 ```bash
 cd /root/repair-a100
-addr=$(/usr/bin/python3 -c 'import json; print(json.load(open("hosts.json"))["gpu1"])')
+addr=$(/usr/bin/python3 -c 'import json; print(json.load(open("hosts.json"))["gpu2"])')
 Repair/transport/ssh "$addr" 'cat /root/repair-a100/identity && ip -4 addr show bond0'
 ```
 
@@ -135,22 +135,22 @@ done
 
 ## 1.5 单向分发和预检
 
-若曾部署旧版，核对 `manifest.json` 的 `kit` 与 `git -C /root/repair-a100/Repair rev-parse HEAD`，并检查 `references/A100-Algbw.md` 和 `references/SHA256SUMS` 是否存在。已分发旧版时不能只在控制端更新脚本。待实验完全停止且无活动资源，在各自容器内保留旧版独立目录并重新按本页部署，使用新会话。旧版单档选择结果不能混入新版曲线。
+旧版试跑中断或已有同一套原生程序时，先按[原地升级及恢复](recovery.md)核对。若曾部署旧版，核对 `manifest.json` 的 `kit` 与 `git -C /root/repair-a100/Repair rev-parse HEAD`，并检查 `references/A100-Algbw.md` 和 `references/SHA256SUMS` 是否存在。已分发旧版时不能只在控制端更新脚本。待实验完全停止且无活动资源，在各自容器内保留旧版独立目录并重新按本页部署，使用新会话。旧版单档选择结果不能混入新版曲线。
 
 ```bash
 source /root/repair-a100/Repair/env.sh
-"$PY" -m repair.site stage gpu1 gpu2
+"$PY" -m repair.site stage gpu2
 "$PY" -m repair.run preflight --nodes 2
 ```
 
-gpu0 有授权和空间、四机均可用后再执行下一组。已部署的机器不用重复 stage。
+gpu0 和 gpu1 有授权和空间、四机均可用后再执行下一组。已部署的机器不用重复 stage。
 
 ```bash
 source /root/repair-a100/Repair/env.sh
-"$PY" -m repair.site stage gpu0
+"$PY" -m repair.site stage gpu0 gpu1
 "$PY" -m repair.run preflight --nodes 4
 ```
 
-stage 只向确认身份、地址、权限、空间且仅含 identity 的目标目录分发。包内为 Python、运行模块、schema、测试二进制、动态库及清单，不含 .git、认证材料、hosts.json、运行数据。分发后校验归档哈希、代码、库、二进制和 ldd。预检额外核对 GPU 型号、UUID 唯一性、NV12、占用、bond、GID、端口和 MPI 的 rank 映射。身份文件只用于防止误选，不能替代容器授权。正式启动前还需人工核对本节的 CPU、GPU 与 NIC 亲和性、实际独占时段和组网。
+stage 只向确认身份、地址、权限、空间且仅含 identity 的目标目录分发。包内为 Python、运行模块、`Repair/transport` 下的 SSH 和 SCP 包装脚本、schema、测试二进制、动态库及清单，不含 .git、认证材料、hosts.json、运行数据。分发后校验归档哈希、代码、库、二进制和 ldd。预检额外核对 GPU 型号、UUID 唯一性、NV12、占用、bond、GID、端口和 MPI 的 rank 映射。身份文件只用于防止误选，不能替代容器授权。正式启动前还需人工核对本节的 CPU、GPU 与 NIC 亲和性、实际独占时段和组网。
 
 下一步进入 [试跑和正式运行](run.md)。

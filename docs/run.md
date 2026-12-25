@@ -2,6 +2,8 @@
 
 除标明本地执行的步骤外，全部控制命令在 gpu3 容器内执行。每次新开专用 Bash 后先 `source /root/repair-a100/Repair/env.sh`。`$BASE` 对应 `/root/repair-a100`，`$PY` 为其下的 Python 3.12。用已获准的稳定终端会话运行长任务，确保整个阶段处于授权时间内。不要并发运行两个控制器或与其他 GPU 作业混跑。
 
+已有试跑在校准超时或磁盘占用过大时，按[故障恢复步骤](recovery.md)检查拟合、压缩已结束的 run，再用独立会话试跑。
+
 ## 2.1 试跑一个真实工作负载
 
 先做 [部署和预检](setup.md)。预检只验证运行环境和 MPI 进程位置，pilot 才会使用 GPU、网络和 CPU 求解。以下在独立的 `smoke` 会话对双机 64 MiB AG 执行完整路径，包括逐链路测量、一次修复预算、候选校验、实机带宽和热图。
@@ -75,7 +77,7 @@ A=(--profile wide --session main)
 "$PY" -m repair.plot "$BASE/runs/main/热图"
 ```
 
-若先只有 gpu1 和 gpu2 可用，优先分批完成合成，等四机可用后完成其余合成，再开始正式实验。不要提前启动依赖 gpu0 或 gpu3 GPU 的作业。
+若先只有 gpu2 和 gpu3 可用，优先分批完成合成，等四机可用后完成其余合成，再开始正式实验。不要提前启动依赖 gpu0 或 gpu1 GPU 的作业。
 
 ```bash
 source /root/repair-a100/Repair/env.sh

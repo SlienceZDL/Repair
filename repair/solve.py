@@ -1,6 +1,7 @@
 """An observer at the actual transition into VeriCCL performance tuning."""
 
 import math
+import os
 import shutil
 import uuid
 import xml.etree.ElementTree as ET
@@ -8,16 +9,15 @@ import xml.etree.ElementTree as ET
 from vericcl.execution.budget import StandaloneLease
 from vericcl.execution.context import RunContext, finalize_run
 from vericcl.input.loader import load_request
-from vericcl.performance.rounds import expand
 from vericcl.performance.serialization import load_model
 from vericcl.planner.parameters import bind_artifact_partition
 from vericcl.topology import load_topology
 from vericcl.verification.online.directed import check_binding
 from vericcl.verification.online.trace_causality import validate_trace_causality
-from vericcl.workflow_v5 import PrimaryWorkflow
 from vericcl.xml.lower import LoweringContext
 from vericcl.xml.parser import check_xml_bundle
 
+from .calibration import CalibratedWorkflow, services_missing
 from .plan import (
     FILES,
     HOSTS,
@@ -32,6 +32,7 @@ from .plan import (
     sha,
     write,
 )
+from .space import after_run
 
 
 def check_xml(path, case, buf):
@@ -69,8 +70,8 @@ def check_xml(path, case, buf):
     )
 
 
-class Observation(PrimaryWorkflow):
-    # Do not change solver order, cost model, trace acceptance or search.
+class Observation(CalibratedWorkflow):
+    # Preserve the admission point and capture its trace before performance tuning.
     def tuning(self):
         require(self.best and self.best.can_execute and self.best_trace, "missing initial admission")
         self.before = (self.best_record, self.best_trace)
@@ -116,13 +117,7 @@ def validate_measurement(bundle, model, case):
         and all(model.metadata["rdma_hosts"].values()),
         "incomplete RDMA inventory",
     )
-    ops, _ = expand(bundle.executable)
-    used = {(op.cost_key, op.payload_bytes) for op in ops.operations if op.kind != "nop"}
-    missing = []
-    for key, size in sorted(used):
-        cost = model.service_for(key, size)
-        if not (cost and cost.qualified and cost.source == "measured"):
-            missing.append((key, size))
+    used, missing = services_missing(bundle, model)
     require(not missing, f"missing measured service at actual payloads: {missing[:10]}")
     return dict(
         services=len(used),
@@ -145,15 +140,27 @@ def solve(root, case, buf, tiles, pilot, strategy="portfolio", width=0):
     )
     print("VeriCCL", ctx.root, flush=True)
     flow = Observation(inputs, ctx)
+    if os.getenv("REPAIR_ON_SITE") == "1":
+        from .native import GuardedProbe, GuardedSchedule
+
+        flow.services.probe_driver = GuardedProbe()
+        flow.services.native_driver = GuardedSchedule(ctx, inputs)
     result = flow.run()
     done = finalize_run(ctx, result)
+    if (
+        done.complete
+        and (ctx.root / "reports/calibration-resource-state.json").is_file()
+        and done.exit_code != 0
+        and result.stop_reason != "cleanup_unconfirmed"
+    ):
+        after_run(ctx)
     require(
         done.complete
         and done.exit_code == 0
         and result.contract_met
         and result.acceptance == "accepted"
         and not ctx.active_jobs,
-        f"solve failed: {result}",
+        f"solve failed: {result.stop_reason}, exit={done.exit_code}. See {ctx.root}/reports and events.jsonl",
     )
     require(
         hasattr(flow, "before")
@@ -187,6 +194,7 @@ def solve(root, case, buf, tiles, pilot, strategy="portfolio", width=0):
         failures=list(result.optional_failures),
         model_sha=sha(root / "model.json"),
         calibration=[],
+        refits=flow.refits,
         sides={},
     )
     for f in sorted((ctx.root / "reports").glob("per-link-*.json")):
@@ -194,6 +202,8 @@ def solve(root, case, buf, tiles, pilot, strategy="portfolio", width=0):
         meta["calibration"].append(
             dict(
                 report=f.name,
+                optional=f.name in flow.extra_reports,
+                plan=flow.extra_reports.get(f.name),
                 requested=len(detail["requested"]),
                 measured=len(detail["measured"]),
                 missing=len(detail["missing"]),
@@ -203,7 +213,12 @@ def solve(root, case, buf, tiles, pilot, strategy="portfolio", width=0):
             )
         )
     require(
-        meta["calibration"] and all(x["status"] == "completed" for x in meta["calibration"]),
+        any(not x["optional"] for x in meta["calibration"])
+        and all(
+            x["status"] == "completed"
+            or (x["optional"] and x["status"] == "budget_exhausted" and not x["requested"])
+            for x in meta["calibration"]
+        ),
         "a measurement pass was incomplete",
     )
     for side, (rec, ref) in (
@@ -242,6 +257,7 @@ def solve(root, case, buf, tiles, pilot, strategy="portfolio", width=0):
     meta["changed"] = meta["sides"]["initial"]["xml"] != meta["sides"]["final"]["xml"]
     write(root / "pair.json", meta)
     print("sealed", root, "changed", meta["changed"], "diagnostics", len(meta["failures"]), flush=True)
+    after_run(ctx)
     return meta
 
 

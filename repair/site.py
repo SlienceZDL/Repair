@@ -1,8 +1,10 @@
 """Container identity, distribution from gpu3, and launch gates."""
 
+import fcntl
 import ipaddress
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -46,6 +48,7 @@ TAR = (
     "VeriCCL/vericcl",
     "VeriCCL/schemas",
     "Repair/repair",
+    "Repair/transport",
     "rt/build/lib",
     "native/build",
     "probe/build",
@@ -86,7 +89,7 @@ def identity(host):
     return bond0()
 
 
-def controller():
+def controller(*, maintenance=False):
     require(
         identity(CONTROLLER) == addresses()[CONTROLLER] and os.getenv("REPAIR_ON_SITE") == "1",
         "source env.sh inside the authorized gpu3 container",
@@ -113,7 +116,8 @@ def controller():
             read(BASE / "manifest.json")["kit"] == command(["git", "-C", KIT, "rev-parse", "HEAD"]),
             "deployment commit changed",
         )
-    require(shutil.disk_usage(BASE).free >= 32 * GIB, "less than 32 GiB free on controller")
+    if not maintenance:
+        require(shutil.disk_usage(BASE).free >= 32 * GIB, "less than 32 GiB free on controller")
 
 
 def parallel(fn, hosts):
@@ -128,7 +132,7 @@ def remote(host, args, timeout=60):
     return command(["ssh", addresses()[host], shlex.join(list(map(str, args)))], timeout)
 
 
-def worker(host, module, *args):
+def worker(host, module, *args, timeout=90):
     argv = [
         "env",
         "PYTHONPATH=" + str(KIT) + ":" + str(SRC),
@@ -140,14 +144,14 @@ def worker(host, module, *args):
         "repair." + module,
         *args,
     ]
-    return json.loads(remote(host, argv, 90))
+    return json.loads(remote(host, argv, timeout))
 
 
 def copy_to(host, src, target):
     require(
         host in HOSTS[4][:-1]
         and target.parent in (BASE, BASE / "xml")
-        and (target.name == "stage.tar" or target.suffix == ".xml"),
+        and (target.name in ("stage.tar", "kit-update.tar") or target.suffix == ".xml"),
         "unexpected transfer",
     )
     command(["scp", "-q", src, addresses()[host] + ":" + str(target)], timeout=900)
@@ -155,6 +159,13 @@ def copy_to(host, src, target):
 
 def fingerprint():
     files = [*RUNNERS, LIB / "libnccl.so.2", BASE / "native/build/lib/libvericcl.so", PY]
+    for wrapper in ("ssh", "scp"):
+        path = KIT / "transport" / wrapper
+        require(
+            path.is_file() and not path.is_symlink() and os.access(path, os.X_OK),
+            "missing transport wrapper",
+        )
+        files.append(path)
     for root in (KIT / "repair", SRC / "vericcl", SRC / "schemas"):
         files.extend(p for p in root.rglob("*") if p.suffix in (".py", ".json", ".so") and p.is_file())
     return {str(p.relative_to(BASE)): sha(p) for p in sorted(files)}
@@ -206,6 +217,74 @@ def check_files():
     return sha(BASE / "manifest.json")
 
 
+def destination(host):
+    require(host in HOSTS[4][:-1], "stage gpu0/1/2 only")
+    require(remote(host, ["cat", BASE / "identity"]) == host, "wrong remote marker")
+    net = json.loads(remote(host, ["ip", "-j", "-4", "addr", "show", "dev", "bond0"]))
+    require(addresses()[host] in {a["local"] for a in net[0]["addr_info"]}, "wrong destination")
+
+
+def refresh(host):
+    """Only for an inactive worker with a previously verified identical native stack."""
+    controller(maintenance=True)
+    check_files()
+    destination(host)
+    with (BASE / "controller.lock").open("a") as lock, tempfile.TemporaryDirectory(dir=BASE) as tmp:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(not (BASE / "in-progress.json").exists(), "check the interrupted run first")
+        # Check the *installed* code and binaries against their old manifest first.
+        old = worker(host, "site", "files", host)
+        require(isinstance(old, str) and re.fullmatch("[0-9a-f]{64}", old), "bad worker manifest")
+        if old == sha(BASE / "manifest.json"):
+            print(host, "already current")
+            return
+        bundle = Path(tmp) / "kit-update.tar"
+        entries = [name for name in fingerprint() if name.startswith("Repair/")]
+        command(["tar", "-C", BASE, "-cf", bundle, "manifest.json", *entries])
+        pre = """set -eu
+cd /root/repair-a100
+test "$(pwd -P)" = "$PWD" && test "$(id -u)" = 0 || exit 1
+test "$(stat -c %a .)" = 700
+test "$(df -B1 --output=avail . | tail -1)" -gt 67108864
+test ! -e in-progress.json && test ! -e Repair/.git || exit 1
+for d in Repair Repair/repair; do test -d "$d" && test ! -L "$d" || exit 1; done
+test ! -L Repair/transport
+if test -e Repair/transport; then test -d Repair/transport; fi
+test -f manifest.json && test ! -L manifest.json || exit 1
+test ! -e kit-update.tar && test ! -L kit-update.tar || exit 1
+"""
+        remote(host, ["bash", "-c", pre])
+        copy_to(host, bundle, BASE / bundle.name)
+        swap = """set -eu
+umask 077
+cd /root/repair-a100
+echo "$1  kit-update.tar" | sha256sum -c -
+echo "$2  manifest.json" | sha256sum -c -
+backup=$(mktemp -d kit-backup.XXXXXXXX)
+mv kit-update.tar "$backup/"
+tar -xf "$backup/kit-update.tar" -C "$backup"
+env/bin/python -I - "$backup/manifest.json" <<'PY'
+import json, sys
+def stack(path):
+    with open(path) as f:
+        manifest = json.load(f)
+    files = {k:v for k,v in manifest["files"].items() if not k.startswith("Repair/")}
+    return manifest["vericcl"], files
+if stack("manifest.json") != stack(sys.argv[1]):
+    sys.exit("native stack changed, old deployment preserved")
+PY
+mkdir "$backup/old"
+mv Repair/repair manifest.json "$backup/old/"
+if test -d Repair/transport; then mv Repair/transport "$backup/old/"; fi
+mv "$backup/Repair/repair" "$backup/Repair/transport" Repair/
+mv "$backup/manifest.json" .
+echo "$backup"
+"""
+        print(host, remote(host, ["bash", "-c", swap, "refresh", sha(bundle), old]), flush=True)
+        require(worker(host, "site", "files", host) == sha(BASE / "manifest.json"), "refresh mismatch")
+        print(host, "verified", flush=True)
+
+
 def stage(hosts):
     controller()
     check_files()
@@ -218,12 +297,15 @@ def stage(hosts):
         part = archive.with_suffix(".partial")
         command(["tar", "-C", BASE, "--exclude=__pycache__", "-cf", part, *TAR], timeout=900)
         part.replace(archive)
+    require(
+        json.loads(command(["tar", "-xOf", archive, "manifest.json"], timeout=900))
+        == read(BASE / "manifest.json"),
+        "stale stage.tar, preserve it separately and rebuild the deployment archive",
+    )
     checksum = sha(archive)
     for host in hosts:
         # Only read the pre-provisioned identity and management address until both match.
-        require(remote(host, ["cat", BASE / "identity"]) == host, "wrong remote marker")
-        net = json.loads(remote(host, ["ip", "-j", "-4", "addr", "show", "dev", "bond0"]))
-        require(addresses()[host] in {a["local"] for a in net[0]["addr_info"]}, "wrong destination")
+        destination(host)
         pre = 'set -eu; cd /root/repair-a100; test "$(pwd -P)" = "$PWD"; test "$(id -u)" = 0; '
         pre += 'test "$(stat -c %a .)" = 700; test "$(df -B1 --output=avail . | tail -1)" -gt 17179869184; '
         pre += 'test "$(find . -mindepth 1 -maxdepth 1 ! -name identity -print -quit)" = ""'
@@ -380,11 +462,15 @@ if __name__ == "__main__":
         manifest()
     elif action == "stage":
         stage(args)
+    elif action == "refresh":
+        refresh(*args)
     elif action == "placement":
         i = int(os.environ["OMPI_COMM_WORLD_RANK"])
         identity(HOSTS[int(args[0])][i // 8])
         require(int(os.environ["OMPI_COMM_WORLD_LOCAL_RANK"]) == i % 8, "MPI local rank")
         print("PLACED", i)
+    elif action == "space":
+        print(json.dumps(dict(ip=identity(args[0]), free=shutil.disk_usage(BASE).free)))
     elif action == "files":
         identity(args[0])
         print(json.dumps(check_files()))
