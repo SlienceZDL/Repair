@@ -45,13 +45,14 @@ def measured_pairs(case, medians, target, *, partial=False):
             )
 
 
-def matches(case, medians, target, *, partial=False):
+def matches(case, medians, target, *, partial=False, require_ratio=True):
     rows = list(measured_pairs(case, medians, target, partial=partial))
     require(rows or partial, "empty screen")
 
     def order(r):
-        # A tie on measured final bandwidth favors a qualifying and more similar parent.
-        return (-decimal(r["y"]), not r["ratio_ok"], -r["score"], -r["buf"], r["pair_id"])
+        # The fallback also removes the ratio tie-break from the diagnostic ranking.
+        miss = require_ratio and not r["ratio_ok"]
+        return (-decimal(r["y"]), miss, -r["score"], -r["buf"], r["pair_id"])
 
     fastest = min(rows, key=order, default=None)
     if partial:
@@ -78,10 +79,11 @@ def matches(case, medians, target, *, partial=False):
         entry = finals.setdefault(
             (r["buf"], r["final"]), dict(buf=r["buf"], final=r["final"], y=r["y"], matches=[])
         )
-        if r["ratio_ok"]:
-            entry["matches"].append(
-                {k: r[k] for k in ("initial", "x", "score", "source_mib", "pair_id")}
-            )
+        if r["ratio_ok"] or not require_ratio:
+            parent = {k: r[k] for k in ("initial", "x", "score", "source_mib", "pair_id")}
+            if partial:
+                parent["ratio_ok"] = r["ratio_ok"]
+            entry["matches"].append(parent)
     return dict(
         target=target,
         fastest=fastest,
@@ -98,14 +100,36 @@ def objective(pair, target):
 
 
 def optimize(group, points, reference, policy="strict"):
+    """Resolve a finished screen. The online search proves exhaustion before relaxing."""
+    result = solve_curve(group, points, reference, policy, require_ratio=True)
+    if policy != "first":
+        return result
+    if result["selected"]:
+        return dict(**result, ratio_fallback=False)
+    fallback = solve_curve(group, points, reference, policy, require_ratio=False)
+    return dict(
+        **fallback,
+        ratio_fallback=True,
+        preferred_status={name: r["status"] for name, r in result["report"].items()},
+    )
+
+
+def solve_curve(group, points, reference, policy, *, require_ratio):
     """Exact dynamic program over the six sizes. State = endpoint of a reachable prefix."""
     require(policy in ("strict", "fastest", "first"), "unknown policy")
+    require(require_ratio or policy == "first", "only early stopping can drop the ratio band")
     cases = group_cases(group)
     require(set(points) == {c.name for c in cases}, "need all six screens")
     previous = [((0, 0, 0), (), 0, 0, [])]
     reports = {}
     for c in cases:
-        report = matches(c, points[c.name], reference[c.name], partial=policy == "first")
+        report = matches(
+            c,
+            points[c.name],
+            reference[c.name],
+            partial=policy == "first",
+            require_ratio=require_ratio,
+        )
         current = []
         for f in report["finals"]:
             for m in f["matches"]:
@@ -123,21 +147,21 @@ def optimize(group, points, reference, policy="strict"):
                 tie = (*parent[1], (-pair["buf"], pair["final"], pair["initial"]))
                 current.append((cost, tie, x, y, parent[4] + [pair]))
         report["reachable"] = len(current)
-        report["status"] = (
-            "ok"
-            if current
-            else "reference"
-            if not report["finals"]
-            else "ratio"
-            if not report["eligible_pairs"]
-            else "order"
-            if previous
-            else "blocked"
-        )
+        if not points[c.name]:
+            status = "skipped"
+        elif current:
+            status = "ok"
+        elif not report["finals"]:
+            status = "reference"
+        elif not report["eligible_pairs"]:
+            status = "ratio" if require_ratio else "unpaired"
+        else:
+            status = "order" if previous else "blocked"
+        report["status"] = status
         reports[c.name] = report
         previous = current
-    strict = min(previous, key=lambda p: p[:2])[4] if previous else []
-    chosen = [reports[c.name]["fastest"] for c in cases] if policy == "fastest" else strict
+    curve = min(previous, key=lambda p: p[:2])[4] if previous else []
+    chosen = [reports[c.name]["fastest"] for c in cases] if policy == "fastest" else curve
     result = {}
     if chosen:
         for case, pair in zip(cases, chosen, strict=True):

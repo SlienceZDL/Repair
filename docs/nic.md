@@ -16,7 +16,7 @@ gpu3 负责分发、启动 MPI、汇总带宽和采集轨迹。先完成第 1 �
 ## 适用边界与证据
 
 - [XML 包](../xml/vericcl-pairs.zip) 与 [配对记录](../xml/pairs.csv) 来自四台 CPU 合成节点，采用目标 A100 标称拓扑，关闭在线校准。每条记录通过 VeriCCL 验证，且修复后标称模型预计耗时下降。模型时间只用于检查来源，设备上的收益和排名要靠实测决定。详见[合成、修改与审查](../synthesis/README.md)。
-- `fastest` 的优化范围是本批候选中的真实 Final 和选定的缓冲档位。`strict` 沿用 [A100 参考表](../references/A100-Algbw.md) 及历史要求，两条曲线都要随尺寸严格递增。这两种全量策略共用筛选数据，正式实验分别保存。`first` 用独立会话，第一条满足严格条件的六档曲线出现后结束该组筛选。第 6 节说明选择规则。基于实测增益筛出的子集不代表无条件平均修复收益。
+- `fastest` 的优化范围是本批候选中的真实 Final 和选定的缓冲档位。`strict` 沿用 [A100 参考表](../references/A100-Algbw.md) 及历史要求，两条曲线都要随尺寸严格递增。这两种全量策略共用筛选数据，正式实验分别保存。`first` 用独立会话，优先满足提升倍数区间，整组无解时仅取消该区间。第 6 节说明选择规则。基于实测增益筛出的子集不代表无条件平均修复收益。
 - 三种策略都只将同一次求解中的 Initial 和 Final 配在一起。五次筛选计时取中位数，锁定后独立计时三次。四张热图用各组正式带宽实验 64 MiB 的原 XML、相同 `NCCL_BUFFSIZE` 和 GPU 顺序，两侧分别采集 5 次，取实测总时长居中的完整轨迹。模型预测不参与画图。
 - 只在本人已登录、已授权的现有容器内运行。容器外限 `nvidia-smi` 等低权限只读检查。仅从许可源拉取代码及依赖。gpu3 可向已核实的参与容器单向 scp，内部 MPI、命令和结果回传沿原有授权通道。现场只允许在终端人工复制获准的表格文本。禁止上传文件、向外 scp、推送 Git、通过编码转移文件、修改宿主机或其他容器、停止他人任务。下文 `export` 仅在本容器内校验并写表。
 
@@ -130,7 +130,9 @@ done
 
 ### 4.1 控制端检查
 
-**开启提前停止**　已有部署先按第 2 节更新 gpu3，再按第 4.2 节更新参与的工作端。在下方命令块中把 `S=size01` 改为未用过的会话名，例如 `S=quick01`，把 `POLICY=fastest` 改为 `POLICY=first`。推荐保留 `B=full`，这样找到合适的配对时即停，未找到时仍可尝试较小的缓冲。全量筛选和提前停止使用不同会话。
+**开启提前停止**　已有部署先按第 2 节更新 gpu3，再按第 4.2 节更新参与的工作端。在下方命令块中把 `S=size01` 改为未用过的会话名，例如 `S=quick02`，把 `POLICY=fastest` 改为 `POLICY=first`。推荐保留 `B=full`，这样找到合适的配对时即停，未找到时仍可尝试较小的缓冲。全量筛选和提前停止使用不同会话。
+
+**提升倍数为优先条件，无需额外开关。** `first` 先找六档全部满足 AG 1.15～1.30 或 AR 1.20～1.40 的曲线。确认该组在所启用的缓冲下无解后，只取消倍数区间，继续使用同一会话的测量结果。`B=cap` 只考虑最大缓冲。升级前的旧会话保留作对照，新的 `config.json` 中 `early_stop` 应为 `first-prefer-ratio-v2`。
 
 直接调用 Python 时，`--early-stop` 等价于 `--policy first`，同传时以前者为准，结果在 `$RUN/first/`。从 `prepare` 到 `plot` 使用同一选项。以下命令只显示计划，不启动 MPI。
 
@@ -252,24 +254,28 @@ test "$POLICY" = first && nicrun all --group ag-2x8 && nicrun plot --group ag-2x
 "$PY" - "$D/groups/ag-2x8.json" <<'PY'
 import json, sys
 group = json.load(open(sys.argv[1]))
-print(group["screening"])
+print(group["screening"], "ratio_fallback", group["ratio_fallback"])
+if group["ratio_fallback"]:
+    print("preferred_status", group["preferred_status"])
 for case, p in group["selected"].items():
     print(case, p["pair_id"], p["initial"], p["final"], p["buf"], "MiB")
 PY
 ```
 
-**只试一档时**，使用下方命令即可，不必先跑上面整组。提前停止模式的 `screen --case` 在首个单档合格配对出现时暂停，单档摘要放入 `preview/`。之后执行 `screen --group` 或 `all --group` 自动复核并复用该档回执，再检查六档约束。单档试跑不锁定正式结果。
+**只试一档时**，使用下方命令即可，不必先跑上面整组。提前停止模式的 `screen --case` 优先寻找倍数在区间内的配对，单档无解时才取消倍数要求，摘要放入 `preview/`。之后执行 `screen --group` 或 `all --group` 自动复核并复用回执。单档试跑不锁定正式结果。整组封存后再次试跑只复核整组证据，查看该档正式筛选摘要。
 
 ```bash
 time nicrun screen --case ag-2x8-64
 point="$RUN/cases/ag-2x8-64"
-if [[ "$POLICY" == first ]]; then point="$point/preview"; fi
+if [[ "$POLICY" == first && ! -f "$point/screen.json" ]]; then point="$point/preview"; fi
 head -n 10 "$point/ranking.csv"
 "$PY" - "$point/matches.json" <<'PY'
 import json,sys
 m=json.load(open(sys.argv[1]))
 print(m["fastest"])
-print("target",m["target"],"nearest",m["nearest"],"strict candidates",m["eligible_pairs"])
+print("target",m["target"],"nearest",m["nearest"],"eligible pairs",m["eligible_pairs"])
+if "ratio_required" in m:
+    print("ratio_required", m["ratio_required"])
 PY
 du -sh "$BASE/logs" "$BASE/xml" "$RUN"
 df -h "$BASE"
@@ -315,7 +321,7 @@ nicrun all
 
 `fastest` 在筛选完整且通过正确性检查时逐点锁定。`strict` 和 `first` 若整组无解，保留诊断并继续处理其他组，汇总时返回 2。其他设备、网络、正确性或证据异常会停止执行，按第 9 节排查。每组单独运行只写分组明细。合并五列带宽表需四组齐全后执行不带 `--group` 的 `export` 或 `assess`。
 
-以下切换只适用于原先使用 `fastest` 的全量会话。`first` 已执行严格筛选，如需全量对照请开新会话。若要复用 `fastest` 的筛选数据做 `strict` 实验，在同一个 Bash 保持 S、B、RUN 不变，切换以下两个变量。`select` 复核已有筛选，未跑过的组先执行 `screen`。示例对一组运行，另外三组替换组名。无解时先读 `$D/groups/ag-2x8.json`，不要继续该组复测。切回默认时依次设置 `POLICY=fastest` 和 `D="$RUN/$POLICY"`。
+以下切换只适用于原先使用 `fastest` 的全量会话。`first` 使用独立的两阶段筛选，如需全量对照请开新会话。若要复用 `fastest` 的筛选数据做 `strict` 实验，在同一个 Bash 保持 S、B、RUN 不变，切换以下两个变量。`select` 复核已有筛选，未跑过的组先执行 `screen`。示例对一组运行，另外三组替换组名。无解时先读 `$D/groups/ag-2x8.json`，不要继续该组复测。切回默认时依次设置 `POLICY=fastest` 和 `D="$RUN/$POLICY"`。
 
 ```bash
 POLICY=strict
@@ -350,15 +356,16 @@ nicrun select --group ag-2x8 && nicrun bench --group ag-2x8
 
 - **`fastest`** 从全部已采纳的 Final 与启用的缓冲组合中逐档最大化 y。并列依次优先提升比在规定范围内、结构更相近、较大缓冲和字典序较小的 pair_id。保留参考偏差、提升比和递增检查结果，不因偏离历史曲线而换掉最快项。只担任 Initial 的 XML 也参与全尺寸测试，不能冒充修复结果。
 - **`strict`** 限制 `0.95T ≤ y ≤ 1.05T`。AG 还要求 `1.15x ≤ y ≤ 1.30x`，AR 要求 `1.20x ≤ y ≤ 1.40x`，均包含边界。比值用十进制乘法判断。每组六档 x、y 各自严格递增。不同尺寸允许不同 XML 或缓冲。通过[动态规划](../repair/nic_select.py)枚举两列都更低的前驱，每个端点只保留最好的可达前缀。先最大化六档 y 之和，再最大化相似度之和，再最小化绝对相对误差之和。仍相同按尺寸顺次优先较大缓冲和字典序较小的 Final、Initial 文件名。
-- **`first` 或 `--early-stop`** 沿用 `strict` 的三个硬条件。第一条满足条件的六档曲线出现就停止该组筛选。此时若有多条曲线可选，按 `strict` 的目标在已测集合内选优。未测的候选仍可能更快。无解时保留诊断，不自动切到 `fastest`。
-- **独立复测** 对三种策略均检查参考接近度、比值和两列递增性。`cv_gt_5pct` 标记任一侧三次结果的总体标准差除以均值大于 5%。保留全部正式结果，不以正式数据二次选择。
+- **`first` 或 `--early-stop`** 先按 `strict` 的条件查找。确认该组无解后，六档一起移除提升倍数条件，保留 `0.95T ≤ y ≤ 1.05T`、x 和 y 各自严格递增、真实有向配对、配对内同一缓冲和正确性检查。放宽后不再用倍数筛选或打破平局，实际比值可以小于或等于 1。若已有多条可行曲线，仍按六档 y 之和、相似度、参考误差等顺序选优。命中即停，未测候选仍可能更快。其他组各自从优先条件开始。
+- **独立复测** 对三种策略均检查参考接近度、比值和两列递增性。`first` 无论筛选时是否放宽，正式比值越界都只记录提示。参考偏差和两列递增仍参与验收。`cv_gt_5pct` 标记任一侧三次结果的总体标准差除以均值大于 5%。保留全部正式结果，不以正式数据二次选择。
 
 #### 提前停止怎样选择下一份 XML
 
 1. [筛选脚本](../repair/nic_first.py)从小到大处理消息尺寸。每档按缓冲从大到小尝试。Final 优先考虑有该尺寸来源的 XML，然后按通道 4、8、2、1 的顺序、配对相似度从高到低和名称依次排序。这些信息只确定试跑次序，达标判断全部依据实测。
 2. 先测 Final。若偏离 T 超过 5%，跳过仅为它所需的 Initial。若达标，则按该尺寸来源优先、相似度从高到低尝试同一缓冲、已有修复关系的 Initial。每个 XML 在同一尺寸和缓冲下只测一次。每测完一份就检查所有已测的真实配对，命中提升比即暂停该档。
-3. 各档单独合格时，仍可能有相邻带宽倒挂。脚本定位第一个无法接续的尺寸，再反向找出发生冲突的连续区间。只在区间内轮流补测，允许更换先前暂选的配对。每补测一份就重新检查整条曲线。找到解立即停止，记录 `first_feasible`。某档没有合格配对或冲突区间已无可用候选时，记录 `no_feasible_curve`。
-4. 同一会话恢复时，校验已完成的配置和所有计时回执，从首个缺失的未封存启动继续。`select`、`bench`、`heat`、`export` 和 `plot` 校验筛选顺序、摘要和原始计时。封存后若回执缺失、被改动或重复使用，脚本停止，保留现场核查。
+3. 各档单独合格时，仍可能有相邻带宽倒挂。脚本定位第一个无法接续的尺寸，再反向找出发生冲突的连续区间。只在区间内轮流补测，允许更换先前暂选的配对。每补测一份就重新检查整条曲线。找到解立即停止，记录 `first_feasible`。
+4. **确认无解后再放宽。** 若某档已用尽候选仍无合格配对，或某个连续区间用尽候选仍不能递增，改变区间外的配对也无法满足原条件。此时整组去掉倍数限制，先用已测数据重算，仍缺配对或存在冲突时只补测所需的未测候选。命中后记录 `first_without_ratio`，继续复测及采集。仍无解则记录 `no_feasible_curve`，保留诊断，跳过该组的复测和采集。网络、设备、正确性和证据错误均直接报错。
+5. 同一会话恢复时，校验已完成的配置和所有计时回执，从首个缺失的未封存启动继续。`select`、`bench`、`heat`、`export` 和 `plot` 校验筛选顺序、摘要和原始计时。封存后若回执缺失、被改动或重复使用，脚本停止，保留现场核查。
 
 ### 6.3 结构比较
 
@@ -405,7 +412,15 @@ for r in csv.DictReader(open(sys.argv[1])):
 PY
 ```
 
-每组先看 `groups/<组>.json` 的 `report` 和 `selected`。四组采集与复测完整时 `complete=true`。全部通过历史约束时，`export.json` 中 `measured_cases=24`、`passed=true`、`heat_verified=true`，再核对 `unstable`。含失败时请连同失败原因一起报告。文件存在本身不表示通过。
+每组先看 `groups/<组>.json` 的 `report` 和 `selected`。四组采集与复测完整时 `complete=true`。全部通过当前策略的验收条件时，`export.json` 中 `measured_cases=24`、`passed=true`、`heat_verified=true`，再核对 `unstable`。含失败时请连同失败原因一起报告。
+
+`first` 额外记录筛选与复测各自的判断。报告带宽时请保留实际比值，包括修复后变慢的点。
+
+| 位置 | 如何解读 |
+|---|---|
+| `groups/<组>.json` | `ratio_fallback` 表示是否尝试取消倍数限制。发生放宽时，`preferred_status` 按已测配对展示原条件下各档的状态。最终结果看 `screening.stop` |
+| `修复/配对明细.csv` | `ratio_fallback` 标记该组是否放宽。`screen_ratio_ok` 和 `ratio_ok` 分别标记筛选、独立复测的比值是否落在优先区间 |
+| `修复/assessment.json` 和 `修复/export.json` | `ratio_fallback_groups` 列出放宽后入选的组，`ratio_outside` 列出正式比值越界的尺寸。两者均可在 `passed=true` 时非空 |
 
 | 未标前缀时相对于 `$D` 的位置 | 内容 |
 |---|---|
@@ -504,9 +519,10 @@ read -r -p '填入该 CSV 在现场显示的 SHA-256 摘要 ' HASH
 | 现象 | 操作 |
 |---|---|
 | `reference` | 没有 Final 落在参考范围。查看 `nearest`，查实际库、GID、XML 分派、运行负载和单位 |
-| `ratio` | 有接近的 Final，但没有同 B 的 Initial 落在指定比值内。若之前只跑 cap，可用新的 full 会话覆盖其余 B。完整搜索仍无解则记录缺口 |
+| `ratio` | 有接近的 Final，但已测同 B 配对的提升倍数均在优先区间外。`first` 会自动尝试放宽，`strict` 仍保留原判断 |
+| `skipped` | 前面的尺寸已证明整组无解，后续未启动的档位没有测量值 |
 | `order`、`blocked` | 前者为当前配对接不上上一档的严格递增曲线，后者为之前某档已无可行前缀。检查两列和前一档，不能事后调换行序 |
-| 正式结果偏离区间或不递增 | 查看 `assessment.json` 或 `export.json` 的 `failures`。保留全部结果和锁定的 XML。CV 高时排查噪声，若重新进行独立重复实验须一并报告 |
+| 正式 Final 偏离参考值超过 5% 或任一列不递增 | 查看 `assessment.json` 或 `export.json` 的 `failures`。保留全部结果和锁定的 XML。CV 高时排查噪声，若重新进行独立重复实验须一并报告 |
 | `#wrong`、告警、丢 rank、分派错误、超时 | 检查该次命令、nccl-tests 输出、各节点 `$BASE/logs/<token>-<rank>.log` 或 `.log.gz`，对照实际库、XML、`NCCL_BUFFSIZE`、绑定和权限。不得将失败当 0 或跳过错误直接选优 |
 | 轨迹不全、时钟越界、原生回执或网格不一致 | 停止该组出图。检查 `events/<组>-64/` 的原生 trace 报告、参与 rank、XML、缓冲区、时钟和物理轮次。已封存记录若不一致，保留原件核查。不得以模型、空白事件或带宽推算补齐 |
 | 拓扑、UUID、清单或回执哈希变化 | 停止。核对分发版本和本次分配。新分配、新构建、不同缓冲策略使用新会话 |

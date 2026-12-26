@@ -3,7 +3,7 @@
 from collections import defaultdict
 
 from .nic_catalog import catalog
-from .nic_select import matches, optimize
+from .nic_select import matches, solve_curve
 from .plan import require
 from .selection import group_cases
 from .targets import decimal, near
@@ -57,7 +57,7 @@ def conflict(cases, reports):
 
 
 def search(cases, buffers, reference, measure):
-    """Pause at a local hit, then extend conflicting sizes until the first feasible curve."""
+    """Prefer a complete in-band curve. Reuse the same iterators if that is impossible."""
     group = cases[0].group
     require(len(cases) == 1 or cases == group_cases(group), "expected one size or a full group")
     points = {c.name: {} for c in cases}
@@ -73,25 +73,30 @@ def search(cases, buffers, reference, measure):
         points[c.name][str(b)][name] = value
         return True
 
-    for c in cases:
-        while advance(c):
-            if matches(c, points[c.name], reference[c.name], partial=True)["eligible_pairs"]:
-                break
+    def try_curve(*, require_ratio):
+        for c in cases:
+            # On fallback check the already timed pairs before requesting another launch.
+            while not matches(
+                c, points[c.name], reference[c.name], partial=True, require_ratio=require_ratio
+            )["eligible_pairs"]:
+                if not advance(c):
+                    return False  # no valid pair for this size at any enabled buffer
+        if len(cases) == 1:
+            return True
+        previous = None
+        while True:
+            record = solve_curve(group, points, reference, "first", require_ratio=require_ratio)
+            if record["selected"]:
+                return True
+            # Rotate within the conflict. Check for success after every new endpoint.
+            window = list(reversed(conflict(cases, record["report"])))
+            if previous in window:
+                start = window.index(previous) + 1
+                window = window[start:] + window[:start]
+            previous = next((c for c in window if advance(c)), None)
+            if previous is None:
+                return False  # even exhausting this interval cannot connect its endpoints
 
-    if len(cases) == 1:
-        return points
-    previous = None
-    while True:
-        record = optimize(group, points, reference, "first")
-        # A size with no hit has already exhausted its possible directed pairs.
-        if record["selected"] or any(not r["eligible_pairs"] for r in record["report"].values()):
-            break
-        # Rotate within the conflict. Check for success after every new endpoint.
-        window = list(reversed(conflict(cases, record["report"])))
-        if previous in window:
-            start = window.index(previous) + 1
-            window = window[start:] + window[:start]
-        previous = next((c for c in window if advance(c)), None)
-        if previous is None:
-            break
+    if not try_curve(require_ratio=True):
+        try_curve(require_ratio=False)
     return points

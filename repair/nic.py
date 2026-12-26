@@ -121,7 +121,7 @@ class Experiment:
                 report_rounds=FORMAL_ROUNDS,
                 tolerance_percent=targets.LIMIT_PCT,
                 bounds_percent=BOUNDS,
-                **({"early_stop": "first-feasible-v1"} if self.policy == "first" else {}),
+                **({"early_stop": "first-prefer-ratio-v2"} if self.policy == "first" else {}),
             ),
         )
 
@@ -193,9 +193,13 @@ class Experiment:
         medians = self.screened(c, set(), create=True)
         self.screen_report(c, medians, self.root(c))
 
-    def screen_report(self, c, medians, folder):
+    def screen_report(self, c, medians, folder, *, require_ratio=True):
         partial_screen = self.policy == "first"
-        pilot = matches(c, medians, self.reference[c.name], partial=partial_screen)
+        pilot = matches(
+            c, medians, self.reference[c.name], partial=partial_screen, require_ratio=require_ratio
+        )
+        if partial_screen:
+            pilot["ratio_required"] = require_ratio
         bind(folder / "matches.json", pilot)
         ranked = sorted(
             measured_pairs(c, medians, self.reference[c.name], partial=partial_screen),
@@ -321,6 +325,10 @@ class Experiment:
     def first_screens(self, cases, used, create=False):
         """Launch only the next required XML, or replay exactly that sequence from receipts."""
         preview = len(cases) == 1
+        if preview and (self.root(cases[0]) / "screen.json").is_file():
+            # A group may have dropped the ratio before this size. Never extend a sealed screen.
+            print("Verifying sealed group. Read the case report in", self.root(cases[0]))
+            return self.first_screens(group_cases(cases[0].group), used)
         folders = {c.name: self.root(c) / "preview" if preview else self.root(c) for c in cases}
         evidence = {
             c.name: dict(
@@ -347,26 +355,38 @@ class Experiment:
                 "run screen --group first (a one-size preview alone cannot lock a curve)",
             )
         points = nic_first.search(cases, buffers(cases[0], self.profile), self.reference, measure)
+        if preview:
+            case = cases[0]
+            pilot = matches(case, points[case.name], self.reference[case.name], partial=True)
+            require_ratio = bool(pilot["eligible_pairs"])
+            record = None
+        else:
+            record = optimize(cases[0].group, points, self.reference, self.policy)
+            require_ratio = not record["ratio_fallback"]
+        if create and not require_ratio:
+            print("No feasible selection with the preferred ratios. Dropped only the ratio band.")
         for c in cases:
             data = evidence[c.name]
-            data.update(medians=points[c.name], preview=preview, configurations=len(data["order"]))
+            data.update(
+                medians=points[c.name],
+                preview=preview,
+                configurations=len(data["order"]),
+                ratio_required=require_ratio,
+            )
             bind(folders[c.name] / "screen.json", data)
             if create:
-                self.screen_report(c, points[c.name], folders[c.name])
-        return points
+                self.screen_report(c, points[c.name], folders[c.name], require_ratio=require_ratio)
+        return points, record
 
     def select(self, group, used, create=False):
         cases = group_cases(group)
         if self.policy == "first":
-            points = self.first_screens(cases, used)
-        else:
-            points = {c.name: self.screened(c, used) for c in cases}
-        record = optimize(group, points, self.reference, self.policy)
-        if self.policy == "first":
+            points, record = self.first_screens(cases, used)
             total = sum(len(lineup(c, self.profile)) for c in cases)
             tested = sum(len(table) for case in points.values() for table in case.values())
+            stop = "first_without_ratio" if record["ratio_fallback"] else "first_feasible"
             record["screening"] = dict(
-                stop="first_feasible" if record["selected"] else "no_feasible_curve",
+                stop=stop if record["selected"] else "no_feasible_curve",
                 configurations=tested,
                 limit=total,
                 screen_mpirun=tested * (1 + RACE_ROUNDS),
@@ -374,6 +394,9 @@ class Experiment:
             )
             if create:
                 print(group, record["screening"], flush=True)
+        else:
+            points = {c.name: self.screened(c, used) for c in cases}
+            record = optimize(group, points, self.reference, self.policy)
         record["screen_sha"] = {c.name: sha(self.root(c) / "screen.json") for c in cases}
         path = self.results / "groups" / (group + ".json")
         require(create or path.is_file(), "run select first")
@@ -389,6 +412,8 @@ class Experiment:
         result = {}
         for c in cases:
             pair = record["selected"][c.name]
+            if self.policy == "first":
+                pair = dict(**pair, ratio_fallback=record["ratio_fallback"])
             target = self.point(c) / "selected"
             pair = dict(
                 **pair,
@@ -495,12 +520,16 @@ class Experiment:
         data = {}
         rows = []
         failures = []
+        fallback_groups = []
+        ratio_outside = []
         for g in groups:
             prev = None
             chosen = self.select(g, used)
             if not chosen:
                 failures.append(g + ":no_matching_curve")
                 continue
+            if self.policy == "first" and chosen[group_cases(g)[0].name]["ratio_fallback"]:
+                fallback_groups.append(g)
             for c in group_cases(g):
                 pair = chosen[c.name]
                 values, identity = self.measured(c, pair, used)
@@ -511,8 +540,12 @@ class Experiment:
                 stats = summary(values)
                 x, y = (stats[s]["median"] for s in SIDES)
                 prev, status, steps, issues = assess_point(x, y, goal, prev)
-                if not in_band(c.op, x, y):
-                    issues.append("ratio")
+                ratio_ok = in_band(c.op, x, y)
+                if not ratio_ok:
+                    if self.policy == "first":
+                        ratio_outside.append(c.name)
+                    else:
+                        issues.append("ratio")
                 failures.extend(c.name + ":" + s for s in issues)
                 rows.append(
                     dict(
@@ -543,6 +576,12 @@ class Experiment:
                         final_sha=pair["xml"]["final"],
                     )
                 )
+                if self.policy == "first":
+                    rows[-1].update(
+                        ratio_fallback=pair["ratio_fallback"],
+                        screen_ratio_ok=pair["ratio_ok"],
+                        ratio_ok=ratio_ok,
+                    )
         out = self.results / "修复"
         if len(groups) == 1:
             out = out / groups[0]
@@ -566,8 +605,15 @@ class Experiment:
                 failures=failures,
                 heat_verified=include_heat and len(data) == 6 * len(groups),
                 unstable=[r["case"] for r in rows if r["cv_gt_5pct"]],
+                **(
+                    dict(ratio_fallback_groups=fallback_groups, ratio_outside=ratio_outside)
+                    if self.policy == "first"
+                    else {}
+                ),
             ),
         )
+        if self.policy == "first":
+            print("ratio_fallback_groups", fallback_groups, "formal ratio_outside", ratio_outside)
         print(out, "measured", len(data), "failures", failures)
         return len(data) == 6 * len(groups) if self.policy == "fastest" else not failures
 
@@ -596,7 +642,7 @@ def main():
     p.add_argument(
         "--early-stop",
         action="store_true",
-        help="select --policy first: stop at the first feasible strict six-size curve",
+        help="select --policy first: prefer the ratio bands, drop them only if no six-size curve fits",
     )
     p.add_argument("--number", type=int, help="XML number for smoke only")
     p.add_argument("--fonts", type=Path, help="Times New Roman directory for plot")
@@ -610,7 +656,9 @@ def main():
     if a.early_stop:
         a.policy = "first"
     if a.policy == "first":
-        print("policy=first: stop at first feasible strict curve; results in first/")
+        print(
+            "policy=first: prefer the ratio bands, then relax only those if needed; results in first/"
+        )
     require(
         a.action == "plot" or (not a.fonts and not a.compat17),
         "--compat17 and --fonts are only valid for plot",

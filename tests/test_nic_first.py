@@ -1,6 +1,7 @@
 """CPU fixtures only. Verify the stopping rule, not A100 performance."""
 
 import contextlib
+import csv
 import io
 import sys
 import tempfile
@@ -29,6 +30,88 @@ def first_pair(case, buf):
 
 
 class SearchTests(unittest.TestCase):
+    def test_prefer_smaller_buffer_over_an_early_out_of_band_pair(self):
+        ref = targets.load()
+        for group in targets.GROUPS:
+            cases = group_cases(group)
+            seen = set()
+
+            def measure(c, b, name):
+                self.assertNotIn((c.name, b, name), seen)
+                seen.add((c.name, b, name))
+                x, y = first_pair(c, b)
+                ratio = 1.10 if b == c.cap else 1.25
+                bw = float(ref[c.name])
+                return bw if name == y else bw / ratio if name == x else 1
+
+            pts = nic_first.search(cases, nic.buffers(cases[0], "full"), ref, measure)
+            result = nic_select.optimize(group, pts, ref, "first")
+            self.assertFalse(result["ratio_fallback"])
+            for c in cases:
+                self.assertEqual(result["selected"][c.name]["buf"], c.cap // 2)
+                self.assertNotIn(str(c.cap // 4), pts[c.name])
+
+    def test_fallback_reuses_conflicting_measurements_and_keeps_both_orders(self):
+        group = "ag-2x8"
+        cases = group_cases(group)
+        ref = targets.load()
+        seen = set()
+
+        def measure(c, b, name):
+            self.assertNotIn((c.name, b, name), seen)
+            seen.add((c.name, b, name))
+            x, y = first_pair(c, b)
+            bw = float(ref[c.name])
+            # Each size has an in-band hit, but the last two Initial values decrease.
+            # A smaller buffer fixes the order only if the ratio band is dropped.
+            if b != c.cap and (c.mib, b) != (2048, 2):
+                return 1
+            ratio = {1024: 1.16, 2048: 1.29 if b == c.cap else 1.10}.get(c.mib, 1.25)
+            return bw if name == y else bw / ratio if name == x else 1
+
+        pts = nic_first.search(cases, [4, 2, 1], ref, measure)
+        result = nic_select.optimize(group, pts, ref, "first")
+        self.assertTrue(result["ratio_fallback"])
+        self.assertEqual(result["preferred_status"][cases[-1].name], "order")
+        self.assertEqual(result["selected"][cases[-1].name]["buf"], 2)
+        self.assertFalse(result["selected"][cases[-1].name]["ratio_ok"])
+        for c in cases[:4]:
+            self.assertEqual(sum(case == c.name for case, _, _ in seen), 2)
+
+    def test_missing_reference_cannot_be_relaxed(self):
+        cases = group_cases("ar-4x8")
+        ref = targets.load()
+        pts = nic_first.search(cases, [16], ref, lambda c, b, n: 1)
+        result = nic_select.optimize(cases[0].group, pts, ref, "first")
+        self.assertFalse(result["selected"])
+        self.assertEqual(result["report"][cases[0].name]["status"], "reference")
+        self.assertTrue(all(not pts[c.name] for c in cases[1:]))
+
+    def test_ar_relaxed_phase_can_extend_a_conflict_without_a_ratio_floor(self):
+        group = "ar-4x8"
+        cases = group_cases(group)
+        ref = targets.load()
+        seen = set()
+
+        def measure(c, b, name):
+            self.assertNotIn((c.name, b, name), seen)
+            seen.add((c.name, b, name))
+            _, y = first_pair(c, b)
+            bw = float(ref[c.name])
+            # The first size has a genuine slowdown. At 16 MiB the first hit's
+            # Initial is too slow to follow it; only another buffer fixes that.
+            ratio = 0.90 if c.mib == 4 else 2 if (c.mib, b) == (16, 16) else 1.25
+            return bw if name == y else bw / ratio
+
+        pts = nic_first.search(cases, [16, 8], ref, measure)
+        result = nic_select.optimize(group, pts, ref, "first")
+        self.assertTrue(result["ratio_fallback"])
+        first = result["selected"][cases[0].name]
+        second = result["selected"][cases[1].name]
+        self.assertLess(first["y"], first["x"])
+        self.assertEqual(second["buf"], 8)
+        self.assertGreater(second["x"], first["x"])
+
     def test_local_hits_may_need_a_different_predecessor(self):
         group = "ag-2x8"
         cases = group_cases(group)
@@ -86,6 +169,12 @@ class SearchTests(unittest.TestCase):
 
 class FirstWorkflowTests(unittest.TestCase):
     def test_preview_resume_all_and_tamper(self):
+        self.check_workflow(fallback=False)
+
+    def test_ratio_fallback_survives_selection_holdout_export_and_replay(self):
+        self.check_workflow(fallback=True)
+
+    def check_workflow(self, fallback):
         ref = targets.load()
         point = CASES["ag-2x8-64"]
         group = point.group
@@ -101,8 +190,14 @@ class FirstWorkflowTests(unittest.TestCase):
                 raise RuntimeError("interrupted endpoint")
             calls[mode] += 1
             initial, final = first_pair(c, b)
-            self.assertIn(side, {initial, final, "initial", "final"})
-            value = float(ref[c.name]) / (1.25 if side in (initial, "initial") else 1)
+            # Simulate an out-of-band holdout even when the initial screen passed.
+            ratio = (
+                1.10 if (fallback and c.mib <= 16) or (mode == "report" and c.mib == 4) else 1.25
+            )
+            value = float(ref[c.name]) / (ratio if side in (initial, "initial") else 1)
+            if side not in {initial, final, "initial", "final"}:
+                self.assertTrue(fallback and c.mib == 4)
+                value = 1
             text = fixture(c, mode, value)
             token = uuid.uuid4().hex
             out.mkdir(parents=True, exist_ok=True)
@@ -160,16 +255,38 @@ class FirstWorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "frozen evidence"):
                 run("prepare", "--policy", "strict")
             run("all", "--group", group, "--policy", "first")
-            # Six checks and timings per endpoint, plus 2 checks and 6 holdouts per size.
-            self.assertEqual(calls, {"check": 24, "race": 60, "report": 36})
             self.assertEqual(captures[0], (False, captures[1][1]))
             self.assertTrue(captures[1][0])
             record = read(root / "first/groups" / (group + ".json"))
-            self.assertEqual(record["screening"]["screen_mpirun"], 72)
-            self.assertEqual(record["screening"]["saved_mpirun"], 2376 - 72)
-            self.assertTrue(read(root / "first/修复" / group / "export.json")["passed"])
+            self.assertEqual(record["ratio_fallback"], fallback)
+            screen = record["screening"]
+            self.assertEqual(
+                screen["stop"], "first_without_ratio" if fallback else "first_feasible"
+            )
+            tested = screen["configurations"]
+            if fallback:
+                self.assertGreater(tested, 12)
+                self.assertEqual(record["preferred_status"]["ag-2x8-4"], "ratio")
+                self.assertEqual(read(root / "cases/ag-2x8-16/screen.json")["configurations"], 2)
+            else:
+                self.assertEqual(tested, 12)
+            self.assertEqual(calls, {"check": tested + 12, "race": tested * 5, "report": 36})
+            self.assertEqual(screen["screen_mpirun"], tested * 6)
+            self.assertEqual(screen["saved_mpirun"], 2376 - tested * 6)
+            folder = root / "first/修复" / group
+            export = read(folder / "export.json")
+            self.assertTrue(export["passed"])
+            self.assertEqual(export["ratio_fallback_groups"], [group] if fallback else [])
+            self.assertEqual(
+                export["ratio_outside"], ["ag-2x8-4", "ag-2x8-16"] if fallback else ["ag-2x8-4"]
+            )
+            with (folder / "配对明细.csv").open() as f:
+                row = next(csv.DictReader(f))
+            self.assertEqual(row["screen_ratio_ok"], str(not fallback))
+            self.assertEqual(row["ratio_ok"], "False")
             before = calls.copy()
             run("screen", "--group", group, "--early-stop")
+            run("screen", "--case", "ag-2x8-16", "--early-stop")
             self.assertEqual(calls, before)
             receipt = next((path / "screen").glob("b*/*/0/result.json"))
             receipt.unlink()
