@@ -12,7 +12,7 @@ def bind(path, record):
         write(path, record)
 
 
-def captures(folder, identity, *, archived=False):
+def captures(folder, identity):
     require(read(folder / "binding.json") == identity, "heatmap binding changed")
     summary = {}
     seen = set()
@@ -26,7 +26,7 @@ def captures(folder, identity, *, archived=False):
         require(
             all(
                 r["uuid"] == digest
-                and (r.get("evidence_kind") == SOURCE or (archived and "evidence_kind" not in r))
+                and r.get("evidence_kind") == SOURCE
                 and r["repeat"] == i
                 and r["binding_sha"] == sha(folder / "binding.json")
                 and r["end_us"] > 0

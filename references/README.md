@@ -17,18 +17,8 @@
 
 历史 CSV 包含模型列，当时的模型完成时间和峰值还参与分箱与设色。请直接查看随附 PDF 对照排版。新绘图脚本拒绝用这种混合表生成目标机结果。仅删除四列仍会保留旧分箱。
 
-目标机运行 [NICusage 指南](../docs/nic.md) 第 7 节的 `nicrun plot`。旧会话只有保留完整的设备事件、回执和相应带宽证据，才可重算实测网格。需要旧列序时可加 `--compat17`，兼容表的四个模型字段留空。
+现场按[目标机指南](../docs/nic.md)第 7 节用 `nicrun plot` 复核纯实测设备轨迹并出图。如需旧列序，可加 `--compat17`，四个模型字段留空。
 
-## NICusage 备用实验包
+## 本轮实验输入
 
-[本分支的运行指南](../docs/nic.md) 使用两个独立包，与原六份参考文件分开校验。下载分支后在本目录运行 `sha256sum -c NIC-SHA256SUMS`。
-
-- [nicusage.zip](nicusage.zip) 包含 72 份原始 XML 和 `catalog.json`，逐份保存原始路径、SHA-256、配方标识和 644 对结构比较结果。
-- [nicusage-sizes.tar.xz](nicusage-sizes.tar.xz) 按组和 MiB 数分为 24 个目录，含 432 份头部已适配的 XML 和 `manifest.csv`。目录例子为 `ag-2x8-64/vericcl-ag-2x8-5.xml`。
-
-在开发机可用 [NICusage 固定版本](https://github.com/SlienceZDL/NICusage/tree/e9b9785a09060e0abf8d19de02fb63d72bb70c7b) 复核原件。下列命令仅供开发机在 Repair 仓库根目录复现打包，不需要在目标机运行。第二条从本分支已核验的原件包生成分尺寸文件。不同压缩库产生的容器字节可能不同，可逐项比较解压内容。
-
-```bash
-python3.12 -m repair.nic_catalog --pack ../NICusage --output ../nic-source-check.zip
-python3.12 -m repair.nic_catalog --bundle ../nic-sizes-check.tar.xz
-```
+分别校验参考文件和[新合成的修复对](../xml/pairs.csv)。在仓库根目录执行 `(cd xml && sha256sum -c SHA256SUMS)`，再按指南解包 [vericcl-pairs.zip](../xml/vericcl-pairs.zip)。同一组内的 XML 跨六档复用，所有编号从 1 开始。原有的参考表和图仅用于核对历史数据与格式。

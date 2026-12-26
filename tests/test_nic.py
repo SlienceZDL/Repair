@@ -1,4 +1,4 @@
-"""Offline contracts for historical schedules. All speeds in this file are test fixtures."""
+"""Offline contracts for directed repairs. All speeds in this file are test fixtures."""
 
 import contextlib
 import csv
@@ -7,6 +7,7 @@ import io
 import tempfile
 import unittest
 import uuid
+from collections import defaultdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,43 +16,83 @@ from test_protocol import fixture
 from repair import bench, nic, plain, rank, targets
 from repair import nic_catalog as cat
 from repair import nic_select as choose
-from repair.nicxml import ORIGINAL, Replay
+from repair.nicxml import Replay
 from repair.plan import CASES, M, read, sha, write
 from repair.selection import group_cases
+
+
+def directed(group):
+    return [
+        (a, b) for k in cat.catalog()["pairs"] for a, b in [k.split("|")] if a in cat.names(group)
+    ]
+
+
+def small_pair(group):
+    return min(
+        directed(group), key=lambda pair: sum(cat.catalog()["items"][n]["chunks"] for n in pair)
+    )
 
 
 class CatalogTests(unittest.TestCase):
     def test_delivery(self):
         doc = cat.catalog()
-        self.assertEqual(len(doc["pairs"]), 644)
-        self.assertEqual(len(cat.prepared()), 432)
-        self.assertEqual(
-            [len(cat.names(g)) for g in ("ag-2x8", "ag-4x8", "ar-2x8", "ar-4x8")], [14, 14, 22, 22]
-        )
-        self.assertNotIn("vericcl-ar-2x8-23", doc["items"])
-        self.assertEqual(sum(len(list(nic.screening(c, "full"))) for c in CASES.values()), 7776)
-        self.assertEqual(sum(len(list(nic.screening(c, "cap"))) for c in CASES.values()), 2592)
+        self.assertEqual(doc["generator"], sha(cat.ROOT / "synthesis/generate.py"))
+        self.assertEqual(doc["patch"], sha(cat.ROOT / "synthesis/symmetric-repair.patch"))
+        self.assertEqual(len(cat.prepared()), len(doc["items"]))
+        self.assertEqual(len({i["sha256"] for i in doc["items"].values()}), len(doc["items"]))
         self.assertEqual(len(list(nic.reporting())), 8)
+        for profile, mult in [("full", 108), ("cap", 36)]:
+            self.assertEqual(
+                sum(len(list(nic.screening(c, profile))) for c in CASES.values()),
+                len(doc["items"]) * mult,
+            )
+        by_case = defaultdict(set)
+        by_pair = defaultdict(set)
+        with cat.LEDGER.open() as f:
+            for r in csv.DictReader(f):
+                case = CASES[r["case"]]
+                k = cat.key(r["initial"], r["final"])
+                by_case[case.name].add(k)
+                by_pair[k].add(case.mib)
+                self.assertEqual(doc["pairs"][k]["pair_id"], r["pair_id"])
+                self.assertLess(float(r["final_model_us"]), float(r["initial_model_us"]))
+                self.assertEqual(r["checks"], "valid/valid")
+                for side in ("initial", "final"):
+                    item = doc["items"][r[side]]
+                    self.assertEqual(item["sha256"], r[side + "_sha256"])
+                    self.assertEqual(item["group"], case.group)
+        self.assertEqual(set(by_pair), set(doc["pairs"]))
+        self.assertEqual(set(by_case), set(CASES))
+        for k, v in by_pair.items():
+            self.assertEqual(sorted(v), doc["pairs"][k]["source_mib"])
         for c in CASES.values():
-            for n in cat.names(c.group):
-                raw, shape = cat.xml(n, c, c.cap)
-                header = f'minBytes="{c.mib * M}" maxBytes="{c.mib * M + 1}"'.encode()
-                self.assertEqual(raw.replace(header, ORIGINAL, 1), cat.original(n))
-                self.assertEqual(shape["passes"] * shape["step_bytes"] * shape["chunks"], c.mib * M)
-        c = CASES["ag-4x8-4"]
-        self.assertEqual(min(cat.xml(n, c, 4)[1]["step_bytes"] for n in cat.names(c.group)), 8192)
+            self.assertGreaterEqual(len(by_case[c.name]), 10)
+            all_names = cat.names(c.group)
+            self.assertEqual({doc["items"][n]["channels"] for n in all_names}, {1, 2, 4, 8})
+            final_names = {b for _, b in directed(c.group)}
+            self.assertEqual({doc["items"][n]["channels"] for n in final_names}, {1, 2, 4, 8})
+            for n in all_names:
+                for b in nic.buffers(c, "full"):
+                    raw, shape = cat.xml(n, c, b)
+                    self.assertEqual(raw, cat.original(n))
+                    self.assertEqual(
+                        shape["passes"] * shape["step_bytes"] * shape["chunks"], c.mib * M
+                    )
+                    self.assertLessEqual(shape["step_bytes"], b * M // 2)
         with self.assertRaises(ValueError):
-            cat.xml("vericcl-ar-4x8-1", c, 4)
+            cat.xml("vericcl-ar-4x8-1", CASES["ag-4x8-4"], 4)
 
     def test_compare_flows(self):
-        for g, ids in [("ag-2x8", [10, 14]), ("ar-2x8", [14, 15])]:
-            a, b = [f"vericcl-{g}-{n}" for n in ids]
+        for g in targets.GROUPS:
+            a, b = small_pair(g)
             pool = {}
             c = CASES[g + "-64"]
             p, q = [cat.profile(Replay(cat.xml(x, c, c.cap)[0], c), pool) for x in [a, b]]
             self.assertEqual(cat.compare(p, p)["score"], 1)
-            self.assertEqual(cat.compare(p, q), cat.catalog()["pairs"][cat.key(a, b)])
-            self.assertEqual(cat.compare(q, p), cat.compare(p, q))
+            score = cat.compare(p, q)
+            self.assertEqual(score, cat.compare(q, p))
+            record = cat.catalog()["pairs"][cat.key(a, b)]
+            self.assertEqual(score, {k: record[k] for k in score})
 
     def test_logs(self):
         with tempfile.TemporaryDirectory() as t:
@@ -75,24 +116,35 @@ class SelectionTests(unittest.TestCase):
             for pct in (lo - 0.01, hi + 0.01):
                 self.assertFalse(choose.in_band(op, 100, pct))
         c = CASES["ag-2x8-64"]
-        a, b, *others = cat.names(c.group)
-        block = {n: 50 for n in others}
-        pts = {"4": {a: 105, b: 50, **block}, "2": {a: 50, b: 85, **block}}
-        result = choose.matches(c, pts, 100)
-        self.assertEqual(len(result["finals"]), 1)
-        self.assertEqual(result["eligible_pairs"], 0)  # can't mix buffers
+        b, a = next((x, y) for x, y in directed(c.group) if (y, x) not in directed(c.group))
+        block = dict.fromkeys(cat.names(c.group), 50)
+        pts = {"4": {**block, a: 105}, "2": {**block, b: 85}}
+        self.assertEqual(choose.matches(c, pts, 100)["eligible_pairs"], 0)
         pts["4"][b] = 85
         self.assertEqual(choose.matches(c, pts, 100)["eligible_pairs"], 1)
+        pts["4"][a], pts["4"][b] = 85, 105
+        self.assertEqual(choose.matches(c, pts, 100)["eligible_pairs"], 0)
+        # Neither reverse directions nor otherwise plausible independent baselines qualify.
+        with self.assertRaises(ValueError):
+            choose.matches(c, {"4": {a: 100, b: 85}}, 100)
 
     def test_global_choice(self):
         group = "ag-2x8"
         cases = group_cases(group)
-        a, b, c, *rest = cat.names(group)
-        b, c = sorted([b, c], key=lambda n: -cat.catalog()["pairs"][cat.key(a, n)]["score"])
+        parents = defaultdict(list)
+        for x, y in directed(group):
+            parents[y].append(x)
+        a = next(n for n, v in parents.items() if len(v) >= 2)
+        b, c = sorted(parents[a], key=lambda x: -cat.catalog()["pairs"][cat.key(x, a)]["score"])[:2]
         ref = {k.name: 100 + i for i, k in enumerate(cases)}
         pts = {
             k.name: {
-                "4": {a: 100 + i, b: 86 if not i else 80 + i, c: 79 + i, **dict.fromkeys(rest, 10)}
+                "4": {
+                    **dict.fromkeys(cat.names(group), 10),
+                    a: 100 + i,
+                    b: 86 if not i else 80 + i,
+                    c: 79 + i,
+                }
             }
             for i, k in enumerate(cases)
         }
@@ -103,9 +155,27 @@ class SelectionTests(unittest.TestCase):
         r = choose.optimize(group, pts, ref)
         self.assertEqual(r["selected"], {})
         self.assertEqual(r["report"][cases[2].name]["status"], "order")
-        pts[cases[2].name]["4"][a] = 50
+        pts[cases[2].name]["4"][a] = 140
         r = choose.optimize(group, pts, ref)
         self.assertEqual(r["report"][cases[2].name]["status"], "reference")
+        r = choose.optimize(group, pts, ref, "fastest")
+        self.assertEqual(r["selected"][cases[2].name]["y"], 140)
+
+    def test_fastest_never_promotes_an_initial_only_and_can_cross_sizes(self):
+        for g in targets.GROUPS:
+            edges = directed(g)
+            never = next(n for n in cat.names(g) if all(n != z for _, z in edges))
+            point = CASES[g + "-64"]
+            a, b = next(
+                (x, y)
+                for x, y in edges
+                if 64 not in cat.catalog()["pairs"][cat.key(x, y)]["source_mib"]
+            )
+            row = {**dict.fromkeys(cat.names(g), 10), never: 200, a: 80, b: 100}
+            r = choose.matches(point, {str(point.cap): row}, 100)
+            self.assertEqual(r["fastest"]["final"], b)
+            self.assertIn((r["fastest"]["initial"], b), edges)
+            self.assertTrue(any(m["initial"] == a for f in r["finals"] for m in f["matches"]))
 
     def test_receipts_and_independent_failure(self):
         c = CASES["ag-2x8-64"]
@@ -113,27 +183,40 @@ class SelectionTests(unittest.TestCase):
             root = Path(tmp)
             chosen, bad = simulate(root, [c.group], fail=True)
             self.assertTrue(bad)
-            ex = nic.Experiment(root, "cap", targets.load())
+            ex = nic.Experiment(root, "cap", targets.load(), "strict")
             self.assertEqual(ex.select(c.group, set()), chosen)
+            # Both policies read the same screen, but must lock and retime independently.
+            other = nic.Experiment(root, "cap", targets.load(), "fastest")
+            winners = other.select(c.group, set(), create=True)
+            self.assertEqual(ex.root(c), other.root(c))
+            self.assertNotEqual(ex.point(c), other.point(c))
+            self.assertFalse((other.point(c) / "result.json").exists())
+            for name, winner in winners.items():
+                screen = read(other.root(CASES[name]) / "matches.json")["fastest"]
+                self.assertEqual(winner["policy"], "fastest")
+                for k in ("pair_id", "initial", "final", "buf", "x", "y"):
+                    self.assertEqual(winner[k], screen[k])
             self.assertIn(
-                "ag-2x8-64:ratio", read(root / "NIC配对" / c.group / "assessment.json")["failures"]
+                "ag-2x8-64:ratio",
+                read(ex.results / "修复" / c.group / "assessment.json")["failures"],
             )
-            timed = ex.root(c) / "selected/initial.xml"
+            timed = ex.point(c) / "selected/initial.xml"
             timed.write_bytes(timed.read_bytes() + b" ")
             with self.assertRaisesRegex(ValueError, "timed XML"):
                 ex.select(c.group, set())
+            self.assertEqual(other.select(c.group, set()), winners)
 
 
 def simulate(root, groups, fail=False):
     """Drive the parser and protocol with temporary nccl-tests-shaped CPU fixtures."""
     ref = targets.load()
-    ex = nic.Experiment(root, "cap", ref)
+    ex = nic.Experiment(root, "cap", ref, "strict")
     count = 0
 
     def launch(out, c, folder, side, b, mode):
         nonlocal count
         count += 1
-        a, z = cat.names(c.group)[:2]
+        a, z = small_pair(c.group)
         level = float(ref[c.name])
         bw = (
             level if side in (z, "final") else level / 1.25 if side in (a, "initial") else level / 3
@@ -158,14 +241,11 @@ def simulate(root, groups, fail=False):
             ),
         )
 
+    cat.prepared(ex.raw)
     with patch.object(ex, "run_one", launch):
         used = set()
         for g in groups:
             for c in group_cases(g):
-                d = ex.raw / c.name
-                d.mkdir(parents=True)
-                for n in cat.names(g):
-                    (d / (n + ".xml")).write_bytes(cat.xml(n, c, c.cap)[0])
                 ex.screen(c)
             chosen = ex.select(g, used, create=True)
             for c in group_cases(g):
@@ -173,8 +253,8 @@ def simulate(root, groups, fail=False):
             assert chosen == ex.select(g, set())
         result = ex.assess(groups, False)
     if len(groups) == 4:
-        assert count == 2592 + 192
-        assert len(plain.lines(root / "NIC配对" / "配对algbw.csv")) == 25
-        with (root / "NIC配对" / "配对明细.csv").open() as f:
+        assert count == 36 * len(cat.catalog()["items"]) + 192
+        assert len(plain.lines(ex.results / "修复" / "修复前后algbw.csv")) == 25
+        with (ex.results / "修复" / "配对明细.csv").open() as f:
             assert len(list(csv.DictReader(f))) == 24
     return chosen, not result

@@ -1,4 +1,4 @@
-"""NICusage historical schedule pairing. No calibration, synthesis or repair."""
+"""Time each distinct VeriCCL XML across six sizes and select genuine directed repairs."""
 
 import argparse
 import csv
@@ -12,9 +12,8 @@ from statistics import median
 from . import bench, site, targets
 from .binding import bind
 from .nic_catalog import (
+    INDEX_SHA,
     PACK_SHA,
-    READY_SHA,
-    SOURCE,
     WEIGHTS,
     catalog,
     digest,
@@ -22,12 +21,12 @@ from .nic_catalog import (
     prepared,
     xml,
 )
-from .nic_select import BOUNDS, in_band, matches, optimize
+from .nic_select import BOUNDS, in_band, matches, measured_pairs, optimize
 from .plan import BASE, CASES, PIN, M, addresses, require, sha, write
 from .run import summary
 from .selection import RACE_ROUNDS, SIDES, assess_point, group_cases
 
-PROTOCOL = "NICusage-matched-v1"
+PROTOCOL = "VeriCCL-size-pairs-v2"
 FORMAL_ROUNDS = 3
 
 
@@ -58,7 +57,7 @@ def reporting():
 
 def describe(cases, profile):
     targets.load()
-    print(len(prepared()), "activated XMLs verified against 72 originals")
+    print(len(prepared()), "unique XMLs", len(catalog()["pairs"]), "directed repairs")
     total = 0
     for case in cases:
         data = [xml(n, case, b)[1] for b, n in lineup(case, profile)]
@@ -89,26 +88,28 @@ def describe(cases, profile):
 
 
 class Experiment:
-    def __init__(self, folder, profile, reference):
+    def __init__(self, folder, profile, reference, policy="fastest"):
+        require(policy in ("fastest", "strict"), "unknown policy")
         self.folder = folder
+        self.policy = policy
+        self.results = folder / policy
         self.profile = profile
         self.reference = reference
         self.inventory = {}
         self.staged = set()
         self.raw = folder / "xml"
 
-    def freeze(self, *, manifest=None):
+    def freeze(self):
         bind(
             self.folder / "config.json",
             dict(
                 protocol=PROTOCOL,
                 profile=self.profile,
-                source=SOURCE,
                 catalog=PACK_SHA,
-                activated=READY_SHA,
+                ledger=INDEX_SHA,
                 vericcl=PIN,
                 weights=WEIGHTS,
-                manifest=sha(manifest or BASE / "manifest.json"),
+                manifest=sha(BASE / "manifest.json"),
                 addresses=addresses(),
                 reference=self.reference,
                 screen_rounds=RACE_ROUNDS,
@@ -160,13 +161,16 @@ class Experiment:
     def root(self, c):
         return self.folder / "cases" / c.name
 
+    def point(self, c):
+        return self.results / "cases" / c.name
+
     def smoke(self, c, n):
         b = c.cap
         raw, _ = xml(n, c, b)
-        require(sha(self.raw / c.name / (n + ".xml")) == digest(raw), "pilot XML mismatch")
+        require(sha(self.raw / c.group / (n + ".xml")) == digest(raw), "pilot XML mismatch")
         for mode in ("check", "race"):
             path = self.folder / "pilot" / c.name / n / mode
-            self.run_one(path, c, self.raw / c.name, n, b, mode)
+            self.run_one(path, c, self.raw / c.group, n, b, mode)
             y = bench.evidence(path, c, n, b, mode, digest(raw))
         print("pilot only", c.name, n, "B_MiB", b, "in_place_GBs", y, flush=True)
 
@@ -174,15 +178,61 @@ class Experiment:
         for b, n, mode, index in screening(c, self.profile):
             root = self.root(c) / "screen" / f"b{b}" / n / index
             require(
-                sha(self.raw / c.name / (n + ".xml")) == digest(xml(n, c, b)[0]),
+                sha(self.raw / c.group / (n + ".xml")) == digest(xml(n, c, b)[0]),
                 "screen input changed",
             )
-            self.run_one(root, c, self.raw / c.name, n, b, mode)
+            self.run_one(root, c, self.raw / c.group, n, b, mode)
         medians = self.screened(c, set(), create=True)
         pilot = matches(c, medians, self.reference[c.name])
         bind(self.root(c) / "matches.json", pilot)
+        ranked = sorted(
+            measured_pairs(c, medians, self.reference[c.name]),
+            key=lambda r: (-r["y"], r["pair_id"], -r["buf"]),
+        )
+        path = self.root(c) / "ranking.csv"
+        with path.with_suffix(".part").open("w", newline="") as f:
+            out = csv.writer(f)
+            out.writerow(
+                [
+                    "pair_id",
+                    "initial",
+                    "final",
+                    "source_MiB",
+                    "buffer_MiB",
+                    "initial_GBs",
+                    "final_GBs",
+                    "ratio",
+                    "near_target",
+                    "ratio_ok",
+                    "similarity",
+                ]
+            )
+            for r in ranked:
+                out.writerow(
+                    [
+                        r["pair_id"],
+                        r["initial"],
+                        r["final"],
+                        "|".join(map(str, r["source_mib"])),
+                        r["buf"],
+                        r["x"],
+                        r["y"],
+                        r["y"] / r["x"],
+                        r["near_target"],
+                        r["ratio_ok"],
+                        r["score"],
+                    ]
+                )
+        path.with_suffix(".part").replace(path)
+        winner = pilot["fastest"]
         print(
             c.name,
+            "fastest final",
+            winner["final"],
+            winner["y"],
+            "GB/s",
+            winner["buf"],
+            "MiB buffer",
             "near finals",
             len(pilot["finals"]),
             "matches",
@@ -197,7 +247,7 @@ class Experiment:
         hashes = {}
         ids = {n: digest(xml(n, c, c.cap)[0]) for n in names(c.group)}
         for n, d in ids.items():
-            require(sha(self.raw / c.name / (n + ".xml")) == d, "screen XML changed")
+            require(sha(self.raw / c.group / (n + ".xml")) == d, "screen XML changed")
         for b, n, mode, index in screening(c, self.profile):
             k = f"b{b}/{n}/{index}"
             root = self.root(c) / "screen" / k
@@ -214,9 +264,9 @@ class Experiment:
     def select(self, group, used, create=False):
         cases = group_cases(group)
         points = {c.name: self.screened(c, used) for c in cases}
-        record = optimize(group, points, self.reference)
+        record = optimize(group, points, self.reference, self.policy)
         record["screen_sha"] = {c.name: sha(self.root(c) / "screen.json") for c in cases}
-        path = self.folder / "groups" / (group + ".json")
+        path = self.results / "groups" / (group + ".json")
         require(create or path.is_file(), "run select first")
         bind(path, record)
         if not record["selected"]:
@@ -230,10 +280,11 @@ class Experiment:
         result = {}
         for c in cases:
             pair = record["selected"][c.name]
-            target = self.root(c) / "selected"
+            target = self.point(c) / "selected"
             pair = dict(
                 **pair,
                 group_sha=sha(path),
+                policy=self.policy,
                 case=c.name,
                 protocol=PROTOCOL,
                 xml={},
@@ -245,7 +296,7 @@ class Experiment:
                 if create and not dest.exists():
                     target.mkdir(parents=True, exist_ok=True)
                     tmp = dest.with_suffix(".part")
-                    shutil.copyfile(self.raw / c.name / (pair[side] + ".xml"), tmp)
+                    shutil.copyfile(self.raw / c.group / (pair[side] + ".xml"), tmp)
                     tmp.replace(dest)
                 require(sha(dest) == digest(raw), "timed XML differs from screen")
                 pair["xml"][side] = digest(raw)
@@ -257,6 +308,7 @@ class Experiment:
             if create:
                 print(
                     c.name,
+                    pair["pair_id"],
                     pair["initial"],
                     pair["final"],
                     "B_MiB",
@@ -270,7 +322,7 @@ class Experiment:
         return result
 
     def time(self, c, pair):
-        root = self.root(c)
+        root = self.point(c)
         for side, mode, index in reporting():
             require(
                 sha(root / "selected" / (side + ".xml")) == pair["xml"][side],
@@ -287,7 +339,7 @@ class Experiment:
         self.measured(c, pair, set(), create=True)
 
     def measured(self, c, pair, used, create=False):
-        root = self.root(c)
+        root = self.point(c)
         data = {s: [] for s in SIDES}
         receipts = {}
         for side, mode, index in reporting():
@@ -318,12 +370,12 @@ class Experiment:
         from . import nic_heat
 
         if verify:
-            nic_heat.verify(self.folder, c, identity)
+            nic_heat.verify(self.results, c, identity)
         else:
             nic_heat.generate(
-                self.folder,
+                self.results,
                 c,
-                self.root(c) / "selected",
+                self.point(c) / "selected",
                 pair,
                 identity,
                 lambda: self.check(c),
@@ -356,6 +408,9 @@ class Experiment:
                 rows.append(
                     dict(
                         case=c.name,
+                        policy=self.policy,
+                        pair_id=pair["pair_id"],
+                        source_MiB="|".join(map(str, pair["source_mib"])),
                         initial=pair["initial"],
                         final=pair["final"],
                         buf_MiB=pair["buf"],
@@ -379,7 +434,7 @@ class Experiment:
                         final_sha=pair["xml"]["final"],
                     )
                 )
-        out = self.folder / "NIC配对"
+        out = self.results / "修复"
         if len(groups) == 1:
             out = out / groups[0]
         out.mkdir(exist_ok=True, parents=True)
@@ -389,12 +444,14 @@ class Experiment:
                 w.writeheader()
                 w.writerows(rows)
         if set(data) == set(CASES):
-            bench.output_csv(out / "配对algbw.csv", data)
+            bench.output_csv(out / "修复前后algbw.csv", data)
         write(
             out / ("export.json" if include_heat else "assessment.json"),
             dict(
                 protocol=PROTOCOL,
+                policy=self.policy,
                 groups=list(groups),
+                complete=len(data) == 6 * len(groups),
                 measured_cases=len(data),
                 passed=not failures,
                 failures=failures,
@@ -403,7 +460,7 @@ class Experiment:
             ),
         )
         print(out, "measured", len(data), "failures", failures)
-        return not failures
+        return not failures if self.policy == "strict" else len(data) == 6 * len(groups)
 
 
 def main():
@@ -424,21 +481,21 @@ def main():
             "all",
         ),
     )
-    p.add_argument("--session", default="pair01")
+    p.add_argument("--session", default="size01")
     p.add_argument("--buffers", choices=("full", "cap"), default="full")
+    p.add_argument("--policy", choices=("fastest", "strict"), default="fastest")
     p.add_argument("--number", type=int, help="XML number for smoke only")
     p.add_argument("--fonts", type=Path, help="Times New Roman directory for plot")
     p.add_argument(
         "--compat17", action="store_true", help="write a 17-column copy with empty model columns"
     )
-    p.add_argument("--previous-manifest", type=Path, help="plot a completed a77c7b1 session only")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--group", choices=targets.GROUPS)
     scope.add_argument("--case", choices=CASES)
     a = p.parse_args()
     require(
-        a.action == "plot" or (not a.previous_manifest and not a.fonts and not a.compat17),
-        "--previous-manifest, --compat17 and --fonts are only valid for plot",
+        a.action == "plot" or (not a.fonts and not a.compat17),
+        "--compat17 and --fonts are only valid for plot",
     )
     require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,27}", a.session), "invalid session")
     require(
@@ -464,18 +521,16 @@ def main():
             "check the interrupted job and cleanup evidence first",
         )
         site.check_files()
-        exp = Experiment(BASE / "runs" / ("nic-" + a.session), a.buffers, targets.load())
+        exp = Experiment(BASE / "runs" / ("nic-" + a.session), a.buffers, targets.load(), a.policy)
         if a.action not in ("prepare", "smoke", "screen", "all"):
             require((exp.folder / "config.json").is_file(), "start with prepare or screen")
         catalog()
-        if a.action == "plot":
-            from .nic_plot import draw_groups, old_manifest
-
-            archived = a.previous_manifest is not None
-            exp.freeze(manifest=old_manifest(a.previous_manifest) if archived else None)
-            draw_groups(exp, groups, archived=archived, fonts=a.fonts, compat17=a.compat17)
-            return
         exp.freeze()
+        if a.action == "plot":
+            from .nic_plot import draw_groups
+
+            draw_groups(exp, groups, fonts=a.fonts, compat17=a.compat17)
+            return
         if a.action in ("prepare", "smoke", "screen", "all"):
             print(len(prepared(exp.raw)), "verified XMLs", exp.raw, flush=True)
             if a.action == "prepare":

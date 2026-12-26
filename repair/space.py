@@ -23,6 +23,15 @@ def locate(relative):
         and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,31}", parts[1]),
         "invalid run path",
     )
+    if len(parts) == 9 and parts[3] == "events":
+        require(
+            re.fullmatch("nic-[A-Za-z0-9][A-Za-z0-9_-]{0,27}", parts[1])
+            and parts[2] in ("fastest", "strict"),
+            "invalid repair policy",
+        )
+        # Check the same event suffix as a direct solve. Keep the actual root for packing.
+        parts = parts[:2] + parts[3:]
+    require(parts[3] in CASES, "unknown run workload")
     case = CASES[parts[3]]
     if len(parts) == 9:
         # Old deployments allowed small-message trials with the same shapes

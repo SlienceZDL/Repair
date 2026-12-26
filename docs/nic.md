@@ -1,19 +1,24 @@
-# A100 上的 NICusage 备用实验
+# 在 A100 容器内测试 VeriCCL 分尺寸修复对
 
-本分支从已归档的 72 份 VeriCCL 调度中筛选 Initial 和 Final。gpu3 负责分发、启动 MPI、汇总带宽和采集轨迹。**已有 Repair 部署先走第 2 节，新部署走第 3 节**，两条路径在第 4 节汇合。
+gpu3 负责分发、启动 MPI、汇总带宽和采集轨迹。先完成第 1 节。已有 Repair 部署走第 2 节，新部署走第 3 节。两条路径在第 4 节汇合。推荐用第 5 节先完成双机，再完成四机。
 
-| 要得到的结果 | 使用的证据 |
-|---|---|
-| 2×8、4×8 各 AG 和 AR，六档共 24 对 in-place algbw | 同缓冲对照，5 次筛选取中位数，锁定后另做 3 次独立计时 |
-| 每个 Final 对应的 Initial 候选和调度相似度 | 同组枚举、完整路径比较、六档联合选择。保留未入选组合及无解原因 |
-| 四组 64 MiB 拥塞热图 | 直接复用同一组正式计时的两份 XML、缓冲区和 GPU 顺序。每侧采 5 次，实测总时长居中的一次入图 |
+本次从 node3、node4、node131 和 node132 的 **1020 条有效修复记录**中，按内容去重得到 **136 份 VeriCCL XML**，其中 **95 份至少一次被采纳为 Final**。保留 **302 对有方向的 Initial → Final**。一份 XML 可以参与多次独立求解，也可以在不同求解里担任不同角色。配对必须出自同一次求解。
 
-### 使用范围
+| 算子与规模 | 4 MiB | 16 MiB | 64 MiB | 256 MiB | 1 GiB | 2 GiB | 合并去重对数 | 不同 Final | 不同 XML |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| AG 2×8 | 35 | 36 | 25 | 17 | 34 | 44 | 77 | 20 | 22 |
+| AG 4×8 | 35 | 35 | 39 | 29 | 44 | 44 | 80 | 20 | 22 |
+| AR 2×8 | 52 | 47 | 39 | 40 | 41 | 42 | 80 | 28 | 48 |
+| AR 4×8 | 50 | 44 | 47 | 47 | 44 | 36 | 65 | 27 | 44 |
 
-- 这是按实测性能和调度相似度配出的历史对照。Initial 是被选作对照的独立调度，Final 是接近参考值的调度。两者之间没有由本实验建立的修复演化关系。报告中使用“NICusage 历史调度配对”并披露筛选区间。比值可描述样本间的带宽差异，**不能作为 VeriCCL 修复带来该增益的因果证据**。要测量同一调度的真实修复效果，使用 [main 的完整流程](https://github.com/SlienceZDL/Repair/tree/main)。
-- 当前分支自带 [原件及索引](../references/nicusage.zip)、[已改头的六档 XML](../references/nicusage-sizes.tar.xz)、[两个包的校验和](../references/NIC-SHA256SUMS) 和 [A100 参考表](../references/A100-Algbw.md)。只读这些输入，跳过重新合成、在线校准、拟合、修复和 128 KiB 下限。轨迹采集仍使用固定版本的 VeriCCL。其执行前检查需要标称代价模型。热图的事件、时间窗、色标和完成时间全部取自目标机实测，预测值不参与计算。
+六个尺寸列按**合成时的尺寸**统计各自不同的有向对。同一对可在多档出现。现场对每组全部 XML 跑六档，合成尺寸与测试尺寸可以不同。
+
+## 适用边界与证据
+
+- [XML 包](../xml/vericcl-pairs.zip) 与 [配对记录](../xml/pairs.csv) 来自四台 CPU 合成节点，采用目标 A100 标称拓扑，关闭在线校准。每条记录通过 VeriCCL 验证，且修复后标称模型预计耗时下降。模型时间只用于检查来源，设备上的收益和排名要靠实测决定。详见[合成、修改与审查](../synthesis/README.md)。
+- `fastest` 的优化范围是本批候选中的真实 Final 和选定的缓冲档位。`strict` 沿用 [A100 参考表](../references/A100-Algbw.md) 及历史要求，两条曲线都要随尺寸严格递增。两种策略使用同一筛选数据和不同正式实验目录。第 6 节说明选择规则。基于实测增益筛出的子集不代表无条件平均修复收益。
+- 两种策略都只将同一次求解中的 Initial 和 Final 配在一起。五次筛选计时取中位数，锁定后独立计时三次。四张热图用各组正式带宽实验 64 MiB 的原 XML、相同 `NCCL_BUFFSIZE` 和 GPU 顺序，两侧分别采集 5 次，取实测总时长居中的完整轨迹。模型预测不参与画图。
 - 只在本人已登录、已授权的现有容器内运行。容器外限 `nvidia-smi` 等低权限只读检查。仅从许可源拉取代码及依赖。gpu3 可向已核实的参与容器单向 scp，内部 MPI、命令和结果回传沿原有授权通道。现场只允许在终端人工复制获准的表格文本。禁止上传文件、向外 scp、推送 Git、通过编码转移文件、修改宿主机或其他容器、停止他人任务。下文 `export` 仅在本容器内校验并写表。
-- 本分支经过 CPU 回放和模拟数据测试。实机的 XML 分派、正确性、耗时、目标区间和是否存在完整解均由现场决定。没有满足条件的组合时保留诊断，禁止插值、平滑、替换实测值或反复根据正式结果改选。
 
 ## 1　核对目标环境与可用窗口
 
@@ -52,9 +57,9 @@ done
 
 ## 2　已有 Repair 部署的升级
 
-若 `/root/repair-a100/manifest.json` 存在，先确认没有活动任务、残留进程或未释放的 GPU。对旧 pilot 中断按[恢复说明](recovery.md)检查释放证据。若 VeriCCL 还在 `48a4168`，先按该说明完成原部署升级到 `9057c7a` 并核对旧工作端，停止在启动新求解之前。下列命令用于已安装这个固定版本的 gpu3。已装有新版且清单一致时直接到第 4 节。旧版 `a77c7b1` 已完成实测采集时，升级后可以直接按第 7.3 节重绘。
+若 `/root/repair-a100/manifest.json` 存在，先确认没有活动任务、残留进程或未释放的 GPU。对旧 pilot 中断按[恢复说明](recovery.md)检查释放证据。若 VeriCCL 还在 `48a4168`，先按该说明完成原部署升级到 `9057c7a` 并核对旧工作端，停止在启动新求解之前。下列命令用于已安装这个固定版本的 gpu3。已装有新版且清单一致时直接到第 4 节。请使用新的会话名，旧部署的结果只保留作历史对照。
 
-在 gpu3 的专用 Bash 中操作。先校验旧程序，保留旧清单和 stage 包，然后通过独立的 Git 分支提交更新工具。旧运行结果、已编译的 CUDA 库、Python 和用户的 main 分支均保留。退出时记录备份路径。
+在 gpu3 的专用 Bash 中操作。先校验旧程序，保留旧清单和 stage 包，然后从指定分支拉取版本并更新工具。旧运行结果、已编译的 CUDA 库、Python 和用户的 main 分支均保留。退出时记录备份路径。
 
 ```bash
 source /root/repair-a100/Repair/env.sh
@@ -77,7 +82,8 @@ source /root/repair-a100/Repair/env.sh
     git switch --detach FETCH_HEAD
     git rev-parse HEAD
     source ./env.sh
-    (cd references && sha256sum -c NIC-SHA256SUMS && sha256sum -c SHA256SUMS)
+    (cd references && sha256sum -c SHA256SUMS)
+    (cd xml && sha256sum -c SHA256SUMS)
     "$PY" -m unittest discover -s tests
     "$PY" -m repair.nic plan --buffers full
     mv "$BASE/manifest.json" "$backup/"
@@ -100,10 +106,11 @@ cd /root/repair-a100
 git clone --depth 1 --branch nicusage-backup https://github.com/SlienceZDL/Repair.git Repair
 git -C Repair remote set-url --push origin disabled://no-upload
 git -C Repair rev-parse HEAD
-(cd Repair/references && sha256sum -c NIC-SHA256SUMS && sha256sum -c SHA256SUMS)
+(cd Repair/references && sha256sum -c SHA256SUMS)
+(cd Repair/xml && sha256sum -c SHA256SUMS)
 ```
 
-3. 接着执行 1.3 中从 `PIN=9057...` 开始的部分。只通过已有、可信的 SSH 容器入口验证身份。gpu3 以外的节点无需访问 GitHub 或克隆 NICusage。
+3. 接着执行 1.3 中从 `PIN=9057...` 开始的部分。只通过已有、可信的 SSH 容器入口验证身份。gpu3 以外的节点无需访问 GitHub 。
 4. 在 gpu3 运行 1.4 的构建和链接检查。默认从 `/mnt/agtest/nccl-tests` 的 `b4300cc7` 源码构建 v2.14.1。若现场只有经核验的原版本兼容二进制，首次构建可以改用 `PERF_SOURCE=existing bash build.sh`。不要在两种方式之间切换后复用同一个会话。
 
 ```bash
@@ -115,33 +122,36 @@ for exe in "$BASE"/bin/*_perf "$BASE"/native/build/bin/vericcl-native; do
 done
 ```
 
-检查每个可执行文件实际解析的库，不能出现 `not found` 或 CUDA 13。构建包含原工具的 CPU 兼容性测试和探针编译。NIC 实验本身不发送在线校准探针。
+检查每个可执行文件实际解析的库，不能出现 `not found` 或 CUDA 13。构建包含原工具的 CPU 兼容性测试和探针编译。本流程不发送在线校准探针。
 
 ## 4　校验包、分发程序和预检
 
 ### 4.1 控制端检查
 
-以下运行命令都在 gpu3 的授权容器内执行。每次重新打开 Bash 都重新设置这些变量。`D` 在命令里表示实验目录，正文中的消息大小记作 `size_bytes`。首次运行使用会话 `pair01` 和三档缓冲区。如果旧版已使用该会话，新实验请改用新名称，例如 `pair02`。不同版本的清单不可混用。选择单档时，把会话和 `B` 同时改为 `paircap01` 和 `cap`，不能混用。
+以下命令都在 gpu3 的授权容器内执行。首次使用新会话 `size01`，每次重新打开 Bash 都恢复同一组变量。`S` 是会话名。`B` 选择三档缓冲 `full` 或只跑最大一档 `cap`。更换 B、部署或设备分配要换新 S。`POLICY` 选择筛选规则，修改后同时更新 `D`。`RUN` 下保存共用的筛选证据，`D` 下保存相应策略的锁定结果和正式复测。
 
 ```bash
 source /root/repair-a100/Repair/env.sh
-S=pair01
+S=size01
 B=full
-D="$BASE/runs/nic-$S"
-nicrun() { "$PY" -m repair.nic "$@" --session "$S" --buffers "$B"; }
+POLICY=fastest
+RUN="$BASE/runs/nic-$S"
+D="$RUN/$POLICY"
+nicrun() { "$PY" -m repair.nic "$@" --session "$S" --buffers "$B" --policy "$POLICY"; }
 git rev-parse HEAD
-(cd references && sha256sum -c NIC-SHA256SUMS && sha256sum -c SHA256SUMS)
+(cd references && sha256sum -c SHA256SUMS)
+(cd xml && sha256sum -c SHA256SUMS)
 "$PY" -m repair.targets check
 "$PY" -m repair.nic_catalog
 nicrun plan
 nicrun prepare
-find "$D/xml" -name '*.xml' -type f | wc -l
-head -n 1 "$D/xml/ag-2x8-64/vericcl-ag-2x8-5.xml"
+find "$RUN/xml" -name '*.xml' -type f | wc -l
+head -n 1 "$RUN/xml/ag-2x8/vericcl-ag-2x8-1.xml"
 ```
 
-- `repair.targets check` 对照随仓库提供的 24 个参考值和固定摘要。若现场保留了旧的 `a100-reference.json`，它也要相同。`plan` 不访问 GPU，展示各档实际步长范围、最大轮数和任务数。`prepare` 校验清单并只向运行目录写入 XML 和配置，重复执行时逐字节核对。
-- 应看到 432 份 XML，示例头为 `minBytes="67108864" maxBytes="67108865"`。带宽和热图都按 nccl-tests 的总 `size_bytes` 选用一份 XML。不要把整个目录作为 `MSCCL_XML_FILES`，同一算子和档位会有很多候选同时命中。
-- 若仅为本地检查，可在本分支根目录用 Python 3.12 运行 `python3.12 -m repair.nic plan`。本地不需要目标机的访问权。`prepare` 及后续命令会检查站点身份。
+- `repair.targets check` 校验随仓库提供的 24 个参考值和固定摘要。若现场有旧的 `a100-reference.json`，内容也要相同。`plan` 不访问 GPU，展示每档步长、最大轮数和启动数。`prepare` 按哈希校验与解包，重复执行时复核原文件。
+- 本次应有 136 份独立 XML，每组编号从 1 开始。原生头为 `minBytes="4194304" maxBytes="2147483649"`。不要复制成六份，不改 XML 头。`MSCCL_XML_FILES` 每次只指定一份 XML，避免多份同时命中。
+- `xml/pairs.csv` 的 `case` 表示合成来源。`$RUN/cases/<档>/` 表示实际测试尺寸。例如 `ag-2x8-2048` 的筛选会包含在 `ag-2x8-64` 下生成的 XML。禁止把旧编号直接映射到新文件。
 
 ### 4.2 只选择与现有部署相符的分发命令
 
@@ -166,15 +176,15 @@ head -n 1 "$D/xml/ag-2x8-64/vericcl-ag-2x8-5.xml"
 
 ### 4.3 预检与独立小试
 
-先在双机运行。第一条复核工具链、程序清单、拓扑、可用空间、RDMA、GPU 空闲和 MPI rank 位置。后两条分别运行一次正确性检查、一次单独的试计时。试跑结果保存在 `pilot/`，不进入筛选或正式中位数。示例沿用已知历史编号，无任何保送规则。
+先在双机运行。第一条复核工具链、程序清单、拓扑、可用空间、RDMA、GPU 空闲和 MPI rank 位置。后两条分别运行一次正确性检查、一次单独的试计时。试跑结果保存在 `pilot/`，不进入筛选或正式中位数。以下示例使用各组第 1 号文件，只检查执行路径。
 
 ```bash
 "$PY" -m repair.run preflight --nodes 2
-nicrun smoke --case ag-2x8-64 --number 5
-nicrun smoke --case ar-2x8-64 --number 7
+nicrun smoke --case ag-2x8-64 --number 1
+nicrun smoke --case ar-2x8-64 --number 1
 df -h "$BASE"
 df -i "$BASE"
-du -sh "$BASE/logs" "$BASE/xml" "$D"
+du -sh "$BASE/logs" "$BASE/xml" "$RUN"
 ```
 
 在四台机器都已就绪时执行四机小试。AR 1 号在这里仅用于验证运行链路。
@@ -188,7 +198,7 @@ nicrun smoke --case ar-4x8-64 --number 1
 可在 gpu3 核查真实命令和证据。以下输出含现场信息，只允许在容器内查看。检查 `cmd` 中的 rankfile、MPI 参数、进程数及 XML 哈希。另看每个 rank 的实际命中记录。
 
 ```bash
-P="$D/pilot/ag-2x8-64/vericcl-ag-2x8-5/check"
+P="$RUN/pilot/ag-2x8-64/vericcl-ag-2x8-1/check"
 "$PY" - "$P" <<'PY'
 import json, pathlib, shlex, sys
 p = pathlib.Path(sys.argv[1])
@@ -204,33 +214,34 @@ PY
 
 ### 5.1 计划与成本
 
-[批量入口](../repair/nic.py) 串行调度每个 MPI 作业，复用 [mpirun 启动器](../repair/bench.py) 和 [逐 rank 环境与审计](../repair/rank.py)。每档消息独立启动。`B` 对应 `NCCL_BUFFSIZE`，传给 NCCL 时乘以 1048576。每对 Initial 和 Final 使用相同的缓冲区。2×8 与 4×8 在同一种算子下的配置数相同。
+[批量入口](../repair/nic.py) 串行调度每个 MPI 作业，复用 [mpirun 启动器](../repair/bench.py) 和 [逐 rank 环境与审计](../repair/rank.py)。同一个 XML 在同一消息量和同一缓冲下只筛选一次，该结果供所有包含它的有向对复用。每一对两侧的缓冲区相同。实际传入 `NCCL_BUFFSIZE` 的值为 MiB 数乘以 1048576。
 
-| 组 | 每档调度数 | full 的 B（MiB） | cap 的 B（MiB） | full 每档配置数 | full 六档筛选启动数 |
+| 组 | 每档 XML 数 | full 缓冲 MiB | cap 缓冲 MiB | full 每档配置数 | full 六档筛选启动数 |
 |---|---:|---|---:|---:|---:|
-| AG 2×8 | 14 | 4、2、1 | 4 | 42 | 1512 |
-| AR 2×8 | 22 | 16、8、4 | 16 | 66 | 2376 |
-| AG 4×8 | 14 | 4、2、1 | 4 | 42 | 1512 |
-| AR 4×8 | 22 | 16、8、4 | 16 | 66 | 2376 |
+| AG 2×8 | 22 | 4、2、1 | 4 | 66 | 2376 |
+| AG 4×8 | 22 | 4、2、1 | 4 | 66 | 2376 |
+| AR 2×8 | 48 | 16、8、4 | 16 | 144 | 5184 |
+| AR 4×8 | 44 | 16、8、4 | 16 | 132 | 4752 |
 
-`full` 有 1296 种调度、尺寸和缓冲组合，共 7776 次筛选启动。`cap` 有 432 种，共 2592 次。四组都选出完整曲线时，另有 192 次正式阶段启动和 40 次轨迹采集，以上不含预检、小试和重试。`cap` 的搜索范围较小，可能失去可行组合。每次新计时前有 1.2 秒 GPU 状态等待，光是这项等待，full 筛选就约 2.59 小时，另计真实初始化、通信、审计和轨迹时间。可用一档实测墙钟时间估算窗口。不要并发跑多个会话。
+`full` 共 2448 种 XML、消息量与缓冲组合，每种一次正确性检查加五次计时，共 **14688 次筛选启动**。`cap` 共 816 种，启动 4896 次。两种配置都会跑所有 XML 和六档消息。`cap` 不覆盖较小缓冲的潜在最优值。每种选择策略完成 24 点需另做 192 次正式阶段启动和 40 次轨迹采集，以上均不含预检、小试和重试。仅按启动前 GPU 状态检查中的 1.2 秒等待，full 累计约 4.90 小时。还需计入初始化、通信、日志审计和轨迹耗时。请先用下一步估算实际窗口并检查磁盘和 inode 余量，勿并发运行多个会话。
 
 ### 5.2 推荐先完成一档
 
 ```bash
 time nicrun screen --case ag-2x8-64
-"$PY" - "$D/cases/ag-2x8-64/matches.json" <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))
-print("target", d["target"], "nearest", d["nearest"], "eligible pairs", d["eligible_pairs"])
-for f in d["finals"]:
-    print("B_MiB", f["buf"], "final", f["final"], f["y"])
-    for m in f["matches"]:
-        print("  initial", m["initial"], m["x"], "ratio", f["y"]/m["x"], "score", m["score"])
+head -n 10 "$RUN/cases/ag-2x8-64/ranking.csv"
+"$PY" - "$RUN/cases/ag-2x8-64/matches.json" <<'PY'
+import json,sys
+m=json.load(open(sys.argv[1]))
+print(m["fastest"])
+print("target",m["target"],"nearest",m["nearest"],"strict candidates",m["eligible_pairs"])
 PY
+du -sh "$BASE/logs" "$BASE/xml" "$RUN"
+df -h "$BASE"
+df -i "$BASE"
 ```
 
-这一步列出所有接近参考值的 Final 及各自匹配的 Initial，包括没有可用 Initial 的 Final。只检查一档时不提前锁定，后面要考虑整条曲线。无匹配时先看第 9 节。一次完整筛选的结果会被后续同会话命令复用。
+`ranking.csv` 列出所有已有修复关系，按实际 Final 筛选中位数降序展示。`matches.json` 另给最快项、最接近参考值的项和满足局部条件的配对。完整筛选回执在后续同会话命令中复用。锁定前需完成同组六档。
 
 ### 5.3 分阶段运行一组
 
@@ -245,12 +256,12 @@ nicrun assess --group ag-2x8
 nicrun heat --group ag-2x8
 nicrun export --group ag-2x8
 nicrun plot --group ag-2x8
-cat "$D/NIC配对/ag-2x8/export.json"
+cat "$D/修复/ag-2x8/export.json"
 ```
 
 ### 5.4 一键分组或全部运行
 
-`all` 的顺序是六档筛选、整组联合选择、六档正式复测、64 MiB 采集，最后校验汇总。采集完成后用第 7 节的 `nicrun plot` 绘图，已采集过的组不会再占用 GPU。先完成双机再等四机窗口时，按下列顺序运行。若上节已经完成 AG 双机组，可跳过第一条。使用同一会话完成所有组。
+`all` 的顺序是六档筛选、按策略选择、六档正式复测、64 MiB 采集，最后校验汇总。采集完成后用第 7 节的 `nicrun plot` 绘图，已采集过的组不会再占用 GPU。先完成双机再等四机窗口时，按下列顺序运行。若上节已经完成 AG 双机组，可跳过第一条。使用同一会话完成所有组。
 
 ```bash
 nicrun all --group ag-2x8
@@ -267,7 +278,15 @@ nicrun export
 nicrun all
 ```
 
-仅在整组满足条件时锁定六对。一次全矩阵命令中，某组筛选无解仍会继续筛选其他组。发现设备、网络、正确性、证据或执行异常时停止，按第 9 节排查。每组单独运行只写分组明细。合并的五列带宽表需四组齐全后执行不带 `--group` 的 `export` 或 `assess`。
+`fastest` 在筛选完整且通过正确性检查时逐点锁定。`strict` 若整组无解，保留诊断并继续处理其他组，汇总时返回 2。其他设备、网络、正确性或证据异常会停止执行，按第 9 节排查。每组单独运行只写分组明细。合并五列带宽表需四组齐全后执行不带 `--group` 的 `export` 或 `assess`。
+
+如果还要执行带全部历史限制的实验，在同一个 Bash 保持 S、B、RUN 不变，切换以下两个变量。`select` 复核已有筛选，未跑过的组先执行 `screen`。示例对一组运行，另外三组替换组名。无解时先读 `$D/groups/ag-2x8.json`，不要继续该组复测。切回默认时依次设置 `POLICY=fastest` 和 `D="$RUN/$POLICY"`。
+
+```bash
+POLICY=strict
+D="$RUN/$POLICY"
+nicrun select --group ag-2x8 && nicrun bench --group ag-2x8
+```
 
 ### 5.5 实际执行的参数
 
@@ -290,19 +309,19 @@ nicrun all
 | AG 4×8 | 21.50 | 55.08 | 67.53 | 76.76 | 95.77 | 97.59 |
 | AR 4×8 | 15.89 | 31.32 | 35.56 | 36.33 | 38.03 | 38.96 |
 
-设同档 Initial、Final 筛选中位数为 x、y，参考值为 T。对所有合规启动执行以下筛选。
+### 6.2 两种选优规则
 
-1. 保留 `0.95T ≤ y ≤ 1.05T` 的每个 Final。与同算子、同规模、同消息量、同缓冲的所有其他 XML 配对。两个 XML 的内容哈希必须不同。
-2. AG 要求 `1.15x ≤ y ≤ 1.30x`，AR 要求 `1.20x ≤ y ≤ 1.40x`。包含两端。使用十进制乘法判断，不以表中保留两位的小数比值判定。例如双机 AG 64 MiB 若 y 恰为 103.34，允许的 x 从 `103.34/1.30` 到 `103.34/1.15`。这只是计算示例。
-3. 同组六档 x 和 y 各自都需要严格递增。不同尺寸可以选用不同的 XML 和 B。脚本保留全部局部匹配、参考值最近项以及每层的可达配对数。
-4. [联合选择](../repair/nic_select.py) 将每档每一对作为状态，连接前一档中 x 和 y 均更小的状态。未来可行性只依赖当前端点，因此每个端点保留目标最好的前缀。先最大化六档相似度之和，再最小化六档绝对相对误差之和，再最大化六档 y 之和。仍相同则按尺寸依次优先较大缓冲、Final 文件名、Initial 文件名。该范围内穷举每个端点的可行前驱，允许某档放弃局部最高分以保证整组可行。
-5. 正式复测完全独立，再验相同的接近度、比值区间和两列递增性。`cv_gt_5pct` 标记任一侧三次结果的总体标准差除以均值大于 5%，用于波动诊断，不自动删样。筛选与正式结果都保留。
+设同档、同缓冲 Initial 与 Final 的筛选中位数为 x 和 y，参考值为 T。每个合法端点组合必须在 [有向配对表](../xml/pairs.csv) 里出现。严禁用无关的两个 XML 凑比值，也不自动反转已有方向。重复测量取中位数，后续比值使用两个中位数相除。
 
-### 6.2 结构比较具体怎么算
+- **`fastest`** 从全部已采纳的 Final 与启用的缓冲组合中逐档最大化 y。并列依次优先提升比在规定范围内、结构更相近、较大缓冲和字典序较小的 pair_id。保留参考偏差、提升比和递增检查结果，不因偏离历史曲线而换掉最快项。只担任 Initial 的 XML 也参与全尺寸测试，不能冒充修复结果。
+- **`strict`** 限制 `0.95T ≤ y ≤ 1.05T`。AG 还要求 `1.15x ≤ y ≤ 1.30x`，AR 要求 `1.20x ≤ y ≤ 1.40x`，均包含边界。比值用十进制乘法判断。每组六档 x、y 各自严格递增。不同尺寸允许不同 XML 或缓冲。通过[动态规划](../repair/nic_select.py)枚举两列都更低的前驱，每个端点只保留最好的可达前缀。先最大化六档 y 之和，再最大化相似度之和，再最小化绝对相对误差之和。仍相同按尺寸顺次优先较大缓冲和字典序较小的 Final、Initial 文件名。
+- **独立复测** 对两种策略均检查参考接近度、比值和两列递增性。`cv_gt_5pct` 标记任一侧三次结果的总体标准差除以均值大于 5%。保留全部正式结果，不以正式数据二次选择。
+
+### 6.3 结构比较
 
 [数据流回放](../repair/nicxml.py) 按 TB 内顺序、显式依赖和同一发送端/接收端/channel 的 FIFO 次序对齐 send 与 receive。按 in-place 地址别名重建每次写入，记录 AG 的数据源和 AR 各归约输入的贡献，检查同一输出片的来源是否完整且无重复。另检查两块容量的 FIFO 依赖图可拓扑排序。原始归档的验证记录、离线结构检查和现场实际正确性检查分别保留。
 
-[配对索引](../repair/nic_catalog.py) 只比较相同组内的两个不同调度，各组有 91、231、91、231 对（按上表顺序），合计 644 对。每条流使用源 rank、目的 rank 和该源输入内的相对字节区间标识。AG 对每个源跟到相应输出分片，AR 对每个源的贡献逐个跟到每个不同目的 rank。将两份 XML 每卡分片数的最小公倍数作为公共网格，以等长字节区间对齐。比较所有有序异端 rank 对，不把同一分片的片号直接当作另一种切分的片号。
+[配对索引](../repair/nic_catalog.py) 只为实际修复关系保存相似度。每条流使用源 rank、目的 rank 和该源输入内的相对字节区间标识。AG 对每个源跟到相应输出分片，AR 对每个源的贡献逐个跟到每个不同目的 rank。将两份 XML 每卡分片数的最小公倍数作为公共网格，以等长字节区间对齐。比较所有有序异端 rank 对，不把同一分片的片号直接当作另一种切分的片号。
 
 | 字段 | 权重 | 计算口径 |
 |---|---:|---|
@@ -312,20 +331,18 @@ nicrun all
 | `chunks` | 10% | 两份 `nchunksperloop` 中较小值除以较大值 |
 | `channels` | 10% | 两份 `nchannels` 中较小值除以较大值 |
 
-权重为本备用方案预先固定的选择，路径和通道占 70%。综合分取加权和并保留 10 位小数用于排名。路径是 XML 的逻辑 rank 路径，物理交换机路由、LAG 成员选择、分时争用不在该分数内。若两条路径仅一跳不同，该区间不计为完全相同。channel 重编号会影响通道项。`flows` 是对齐后的贡献区间数，不等同于网络包数。
+权重为此方案预先固定的选择，路径和通道占 70%。综合分取加权和并保留 10 位小数用于排名。路径是 XML 的逻辑 rank 路径，物理交换机路由、LAG 成员选择、分时争用不在该分数内。若两条路径仅一跳不同，该区间不计为完全相同。channel 重编号会影响通道项。`flows` 是对齐后的贡献区间数，不等同于网络包数。
 
 容器内可另存结构分项，输出路径要求尚未存在。
 
 ```bash
-"$PY" -m repair.nic_catalog --output "$D/similarity.csv"
-head -n 3 "$D/similarity.csv"
+"$PY" -m repair.nic_catalog --output "$RUN/similarity.csv"
+head -n 3 "$RUN/similarity.csv"
 ```
 
-### 6.3 XML、真实轮次与缓冲
+### 6.4 XML、真实轮次与缓冲
 
-输入源为 [NICusage 的固定索引](https://github.com/SlienceZDL/NICusage/blob/e9b9785a09060e0abf8d19de02fb63d72bb70c7b/xml/index.json) 的正式 candidates。排除额外 F2、TE-CCL、SyCCL 和 2×4。每个档位直接写入 `minBytes=size_bytes` 和 `maxBytes=size_bytes+1`，其余字节与 2 GiB 归档一致。`manifest.csv` 位于尺寸包中，记录文件名、原件和副本的 SHA-256、尺寸范围、分块数与 channel 数。
-
-本批次是 in-place、float32、Simple、`cnt=1`。设 `N=nchunksperloop`，`S=size_bytes/N`，缓冲区字节数为 `B_bytes`。本批实际步长为 `min(S,B_bytes/2)`，轮数为 `ceil(S/(B_bytes/2))`。本批次整除，无短尾。比如 2×8 AG 10 号在 64 MiB 时 N=16，B=1 MiB，块 4 MiB，单步 0.5 MiB，共八轮。4×8 AG 的 4 MiB 测试含 8 KiB 的块，仍纳入筛选。
+本批使用 in-place、float32、Simple、`cnt=1`。设 `N=nchunksperloop`，`S=size_bytes/N`，`B_bytes=NCCL_BUFFSIZE`，单步为 `min(S,B_bytes/2)`，轮数为 `ceil(S/(B_bytes/2))`。所有测试点均整除。以双机 AG 的 N=128 为例，64 MiB 时每块 512 KiB，4 MiB 缓冲只需一轮。2 GiB 时每块 16 MiB，同一缓冲分八轮。AR 的最大缓冲为 16 MiB，单步不超过 8 MiB。离线无探针，128 KiB 的探针起点不限制 XML 本身的合法粒度。
 
 ## 7　查看带宽、轨迹和图
 
@@ -333,9 +350,9 @@ head -n 3 "$D/similarity.csv"
 
 ```bash
 nicrun export
-cat "$D/NIC配对/export.json"
-wc -l "$D/NIC配对/"*.csv "$D/热图/"*.csv
-"$PY" - "$D/NIC配对/配对明细.csv" <<'PY'
+cat "$D/修复/export.json"
+wc -l "$D/修复/"*.csv "$D/热图/"*.csv
+"$PY" - "$D/修复/配对明细.csv" <<'PY'
 import csv,sys
 for r in csv.DictReader(open(sys.argv[1])):
     print(r["case"], r["initial"], r["final"], "B_MiB", r["buf_MiB"],
@@ -345,22 +362,22 @@ for r in csv.DictReader(open(sys.argv[1])):
 PY
 ```
 
-每组先看 `groups/<组>.json` 的 `report` 和 `selected`。全量成功时，`export.json` 中 `measured_cases=24`、`passed=true`、`heat_verified=true`，再核对 `unstable`。含失败时请连同失败原因一起报告。文件存在本身不表示通过。
+每组先看 `groups/<组>.json` 的 `report` 和 `selected`。四组采集与复测完整时 `complete=true`。全部通过历史约束时，`export.json` 中 `measured_cases=24`、`passed=true`、`heat_verified=true`，再核对 `unstable`。含失败时请连同失败原因一起报告。文件存在本身不表示通过。
 
-| 相对于 `$D` 的位置 | 内容 |
+| 未标前缀时相对于 `$D` 的位置 | 内容 |
 |---|---|
-| `config.json`、`site-2.json`、`site-4.json` | 会话配置、版本与设备身份，仅保存在容器 |
-| `cases/<档>/screen.json`、`matches.json` | 全部筛选样本、中位数、回执哈希和匹配明细 |
+| `$RUN/config.json`、`$RUN/site-2.json`、`$RUN/site-4.json` | 会话配置、版本与设备身份，仅保存在容器 |
+| `$RUN/cases/<档>/screen.json`、同目录的 `matches.json`、`ranking.csv` | 全部筛选样本、中位数、回执哈希和匹配明细 |
 | `cases/<档>/selected/` | `initial.xml`、`final.xml`、`selection.json`，含来源、B、SHA-256、几何信息和分项得分 |
 | `cases/<档>/formal/<侧>/`、`result.json` | 正确性、3 次独立启动及每侧统计。汇总 `result.json` 在档位目录下 |
-| `NIC配对/配对algbw.csv` | 兼容原五列 `group,size_bytes,initial(GB/s),final(GB/s),up(x)`，仅在 24 点都有正式数据时生成，含表头共 25 行 |
-| `NIC配对/配对明细.csv` | 原 XML 名、缓冲、轮数、步长、参考偏差、带宽比、CV、相似度及哈希 |
+| `修复/修复前后algbw.csv` | 兼容原五列 `group,size_bytes,initial(GB/s),final(GB/s),up(x)`，仅在 24 点都有正式数据时生成，含表头共 25 行 |
+| `修复/配对明细.csv` | 原 XML 名、缓冲、轮数、步长、参考偏差、带宽比、CV、相似度及哈希 |
 | `events/<64 MiB 档>/` | `binding.json`、`audit.json`、XML 对应的 sidecar、每侧 5 次设备事件和原生采集回执 |
 | `热图/` | `2x8-AG`、`2x8-AR`、`4x8-AG`、`4x8-AR` 的实测 CSV、PDF、重算记录 `*.audit.json` 和文件摘要 `*.plot.json` |
 
 ### 7.2 在 gpu3 采集设备轨迹并绘图
 
-**每组只用正式带宽实验锁定的 64 MiB Initial 和 Final。** 请在 gpu3 已授权容器中恢复第 4.1 节的 `S`、`B`、`D` 和 `nicrun`。第 5 节已跑完 `all` 或 `heat` 的组可直接绘图。如果只做完 `bench`，先执行采集。四机采集需四台都在授权窗口内。
+**每组只用正式带宽实验锁定的 64 MiB Initial 和 Final。** 请在 gpu3 已授权容器中恢复第 4.1 节的所有变量和函数。第 5 节已跑完 `all` 或 `heat` 的组可直接绘图。如果只做完 `bench`，先执行采集。四机采集需四台都在授权窗口内。
 
 ```bash
 # 按组采集尚未完成的组。已经完成的组可跳过
@@ -387,7 +404,7 @@ ls -lh "$D/热图"
 
 沿用先前热图实验中 `measured4.py` 与 `heat5.py` 的实测端点和积分方法。初始输入在零点就绪，中间数据在同一物理轮写入者完成时就绪。跨机观测中，若收发顺序反转超过两端时钟误差之和则停止。误差界内的微小反转按零传输时长处理，保留 `uncertain_inter`。等待部分仍按实际时间计入。插桩测得的是事件时间，窗内剩余量由时间和分块字节数推算。热度表示逻辑有向 GPU 对的未完成数据量，无法直接换算为物理队列深度或 NIC 利用率。
 
-正常 CSV 为 [13 列](method.md#36-热图定义和图面)。`measured_initial_MiB`、`measured_final_MiB` 是两幅图的格值，`measured_initial_end_ms`、`measured_final_end_ms` 是结束时间。每台 56 条机内有向边，加上两张图中实际出现的机间边并集。每份表含 `1 + 240 × 有向边数` 行。每张图独立设色，跨图比较请读取数值。PDF 保留双面板、Rank、Intra/Inter 分隔和白到深红色标，标题加注 `NIC matched pair`。
+正常 CSV 为 [13 列](method.md#36-热图定义和图面)。`measured_initial_MiB`、`measured_final_MiB` 是两幅图的格值，`measured_initial_end_ms`、`measured_final_end_ms` 是结束时间。每台 56 条机内有向边，加上两张图中实际出现的机间边并集。每份表含 `1 + 240 × 有向边数` 行。每张图独立设色，跨图比较请读取数值。PDF 保留双面板、Rank、Intra/Inter 分隔和白到深红色标。
 
 如需要旧版的 17 列顺序，将绘图命令改为 `nicrun plot --compat17`。它另写 `$D/热图-兼容17列/`，原来四个模型字段留空。若已获授权，将 Times New Roman 常规和粗体放在 `$BASE/fonts/labels.ttf`、`$BASE/fonts/labels-bold.ttf`，再加 `--fonts "$BASE/fonts"`。找不到字体且未指定目录时使用 STIXGeneral。
 
@@ -417,47 +434,29 @@ for path in files:
 PY
 ```
 
-### 7.3 旧版在目标机已完成采集时重绘
-
-仅适用于 `a77c7b1` 旧会话。若该组已有筛选、正式带宽回执、封存的原 CSV 与审计、10 份设备事件、采集计划和原生报告，可在第 2 节升级后直接重绘。使用原来的会话名和缓冲策略。下面示例需把 `backup` 设为第 2 节打印的实际备份目录。可按需要添加 `--group ar-4x8` 等参数，只核验一个已完成组。
-
-```bash
-source /root/repair-a100/Repair/env.sh
-S=pair01
-B=full
-D="$BASE/runs/nic-$S"
-read -r -p '输入升级时打印的 kit-backup 绝对目录 ' backup
-"$PY" -m repair.nic plot --session "$S" --buffers "$B" --previous-manifest "$backup/manifest.json"
-H="$D/热图-实测"
-ls -lh "$H"
-```
-
-`--previous-manifest` 只允许绘图。脚本核对旧清单哈希和会话身份，仅用旧 CSV 的摘要验证归档完整性，重新从原生事件计算网格、时间和色标。新 CSV、PDF 和审计写入 `热图-实测/`。原目录保持不变。四组齐全时沿用第 7.2 节核对命令中的 Python 块，保留这里的 `H`。仅有旧混合 CSV 无法恢复新网格，直接删去模型列会保留旧时间窗。缺失实测证据时应在授权窗口内按新版流程开新会话采集。
-
-
 ## 8　仅通过终端人工复制获准文本
 
 ```bash
-file="$D/NIC配对/配对algbw.csv"
+file="$D/修复/修复前后algbw.csv"
 "$PY" -m repair.plain "$file" --page 1
 file="$D/热图/2x8-AG.csv"
 "$PY" -m repair.plain "$file" --rows 100
 "$PY" -m repair.plain "$file" --rows 100 --page 1
 ```
 
-旧会话重绘后将上面的 `热图/` 改成 `热图-实测/`。逐页调整页号，另外三个热图同样处理。人工只复制 CSV 正文，表头一次，保留行序，不复制提示符、进度或内部路径。核对总页数、行数和规范化摘要。不复制日志、原始轨迹或主机信息，不传出 PDF。可在获准接收文本的个人电脑上重建图，继续保留配对标注。以下只在个人电脑执行，使用已有文本文件和本分支绘图代码。
+逐页调整页号，另外三个热图同样处理。人工只复制 CSV 正文，表头一次，保留行序，不复制提示符、进度或内部路径。核对总页数、行数和规范化摘要。不复制日志、原始轨迹或主机信息，不传出 PDF。可在获准接收文本的个人电脑上重建图，注明采用的选择规则。以下只在个人电脑执行，使用已有文本文件和本分支绘图代码。
 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install matplotlib==3.11.2
 read -r -p '填入该 CSV 在现场显示的 SHA-256 摘要 ' HASH
 .venv/bin/python -m repair.plain ./热图/2x8-AG.csv --check "$HASH"
-.venv/bin/python -m repair.plot ./热图 --matched
+.venv/bin/python -m repair.plot ./热图
 ```
 
 逐个文件验证，摘要不一致时先按页定位遗漏。保留配对实验标签和验收情况。
 
-## 9　无解、复测不达标和恢复
+## 9　严格约束无解、复测不达标和恢复
 
 | 现象 | 操作 |
 |---|---|
@@ -470,7 +469,7 @@ read -r -p '填入该 CSV 在现场显示的 SHA-256 摘要 ' HASH
 | 拓扑、UUID、清单或回执哈希变化 | 停止。核对分发版本和本次分配。新分配、新构建、不同缓冲策略使用新会话 |
 | 空间不足 | 暂停启动，逐节点核对 `df -h`、`df -i` 和本次目录。每节点的 8 个 rank 日志审计成功后自动无损压缩并逐字节核验。原生轨迹在关闭后复用原归档策略。不要手动删审计文件、旧会话或他人文件 |
 
-退出码 2 可表示没有可行曲线或复测未达标，请结合控制台与 JSON 判断。若是硬件检查或命令执行异常，先处理具体报错。监控只读查看 `cat /root/repair-a100/in-progress.json` 和 `df -h /root/repair-a100`。控制锁禁止两个任务同时启动。若 shell 中断，在所有参与容器里确认残余 MPI、nccl-tests 和 native 进程已退出、GPU 已释放、没有未完成的远端操作，复查本次回执和故障原因。**全部确认后**才在 gpu3 执行下列恢复操作。
+`strict` 的退出码 2 可表示没有可行曲线或复测未达标。`fastest` 完整采集时可正常退出，仍要读 `passed` 及 `failures`，请结合控制台与 JSON 判断。若是硬件检查或命令执行异常，先处理具体报错。监控只读查看 `cat /root/repair-a100/in-progress.json` 和 `df -h /root/repair-a100`。控制锁禁止两个任务同时启动。若 shell 中断，在所有参与容器里确认残余 MPI、nccl-tests 和 native 进程已退出、GPU 已释放、没有未完成的远端操作，复查本次回执和故障原因。**全部确认后**才在 gpu3 执行下列恢复操作。
 
 ```bash
 source /root/repair-a100/Repair/env.sh

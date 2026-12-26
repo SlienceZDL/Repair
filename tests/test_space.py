@@ -33,7 +33,9 @@ class Space(unittest.TestCase):
         meta = dict(run_id=RUN, task_id=TASK)
         write(self.root / "run.json", dict(**meta, root=str(self.root), case_id="solve"))
         write(self.root / "run-summary.json", dict(**meta, stop_reason="no_qualified_baseline"))
-        (self.root / "events.jsonl").write_text(json.dumps(dict(**meta, kind="run_finalized")) + "\n")
+        (self.root / "events.jsonl").write_text(
+            json.dumps(dict(**meta, kind="run_finalized")) + "\n"
+        )
         self.safe = dict(
             cleanup_confirmed=True, gpu_released=True, safe_to_continue=True, active_jobs=[]
         )
@@ -192,7 +194,26 @@ class Space(unittest.TestCase):
         self.assertEqual(saved.read_text(), "preserve")
         self.assertEqual(site.read(worker / "manifest.json")["kit"], "new")
         self.assertEqual((worker / entries[0]).read_text(), controller.name)
-        self.assertEqual(next(worker.glob("kit-backup.*/old/repair/code.py")).read_text(), worker.name)
+        self.assertEqual(
+            next(worker.glob("kit-backup.*/old/repair/code.py")).read_text(), worker.name
+        )
+
+    def test_heat_policy_path(self):
+        relative = "runs/nic-size01/{}/events/ag-2x8-64/examples/heat/output/r123456789abcde"
+        for policy in ("fastest", "strict"):
+            path = relative.format(policy)
+            (space.BASE / path).mkdir(parents=True)
+            root, case = space.locate(path)
+            self.assertEqual(root, space.BASE / path)
+            self.assertEqual(case.mib, 64)
+        for path in (
+            relative.format("other"),
+            relative.format("strict").replace("64", "16"),
+            relative.format("fastest").replace("nic-", "other-"),
+        ):
+            (space.BASE / path).mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                space.locate(path)
 
     def test_gates(self):
         for path in (
@@ -234,7 +255,8 @@ class Space(unittest.TestCase):
         with self.assertRaises(ValueError):
             space.check_launches(self.root, TASK, "worker")
         write(
-            folder / "ranks/2/rank-result.json", dict(rank=2, cleanup_complete=True, gpu_released=True)
+            folder / "ranks/2/rank-result.json",
+            dict(rank=2, cleanup_complete=True, gpu_released=True),
         )
         space.check_launches(self.root, TASK, "worker")
         with self.assertRaises(ValueError):

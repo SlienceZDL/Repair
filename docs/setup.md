@@ -153,4 +153,4 @@ source /root/repair-a100/Repair/env.sh
 
 stage 只向确认身份、地址、权限、空间且仅含 identity 的目标目录分发。包内为 Python、运行模块、`Repair/transport` 下的 SSH 和 SCP 包装脚本、schema、测试二进制、动态库及清单，不含 .git、认证材料、hosts.json、运行数据。分发后校验归档哈希、代码、库、二进制和 ldd。预检额外核对 GPU 型号、UUID 唯一性、NV12、占用、bond、GID、端口和 MPI 的 rank 映射。身份文件只用于防止误选，不能替代容器授权。正式启动前还需人工核对本节的 CPU、GPU 与 NIC 亲和性、实际独占时段和组网。
 
-NICusage 备用实验请回到 [配对实验第 4 节](nic.md)。原版合成实验按[试跑和正式运行](run.md)继续。
+本分支请回到[分尺寸修复对实验第 4 节](nic.md)。若已完成本节分发，跳过指南中的重复分发命令。

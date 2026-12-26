@@ -1,4 +1,4 @@
-"""Use an immutable timed NICusage XML with the same physical trace path as Repair."""
+"""Use an immutable timed VeriCCL XML with the same physical trace path as Repair."""
 
 import json
 
@@ -14,7 +14,7 @@ from . import heat
 from .binding import bind as freeze
 from .binding import check_heat
 from .nic_catalog import digest, xml
-from .nicxml import Replay
+from .nicxml import Replay, geometry
 from .plan import M, documents, require, sha
 from .selection import SIDES
 
@@ -25,16 +25,21 @@ def bind(path, obj):
 
 def decode(folder, case, name, buf):
     require(case.mib == 64, "heatmap size")
-    raw, shape = xml(name, case, buf)
+    raw, _ = xml(name, case, buf)
+    return admit(folder, case, raw, buf)
+
+
+def reconstruct(folder, case, raw, buf):
+    shape = geometry(raw, case, buf)
     # Use the deployment/topology template only. Bind the actual XML's partition.
-    cfg = documents(case, buf, 4)
+    cfg = documents(case, buf, case.tile_counts[0])
     sk = cfg["sketch"]
     sk["hyperparameters"]["slice_size_bytes"] = shape["chunk_bytes"]
     sk["solver"].update(max_channels=8, channel_candidates=[1, 2, 4, 8])
     sk["calibration"] = {"enabled": False, "granularity": "per_link"}
     sk["budgets"]["max_tuning_rounds"] = 0
     sk["symbolic"]["loop_iterations"] = max(3, shape["passes"])
-    cfg["runtime"]["xml_size_range"] = dict(min_bytes=64 * M, max_bytes=64 * M + 1)
+    cfg["runtime"]["xml_size_range"] = dict(min_bytes=4 * M, max_bytes=2048 * M + 1)
     paths = {}
     for k, v in cfg.items():
         paths[k] = folder / "input" / (k + ".json")
@@ -45,13 +50,22 @@ def decode(folder, case, name, buf):
     ctx = LoweringContext(inputs, load_topology(inputs), model, StandaloneLease.after(3600))
     storage, program = Replay(raw, case).native()
     require(emit_native_xml(program, inputs).encode() == raw, "XML replay mismatch")
-    bundle = evaluate_program(("nicusage", name), storage, program, raw.decode(), ctx)
+    return ctx, storage, program, shape
+
+
+def admit(folder, case, raw, buf):
+    name = digest(raw)
+    ctx, storage, program, shape = reconstruct(folder, case, raw, buf)
+    inputs = ctx.inputs
+    bundle = evaluate_program(("paired", name), storage, program, raw.decode(), ctx)
     require(
         bundle.can_execute
+        and len(bundle.checks) == 8
+        and all(x.status.value == "valid" for x in bundle.checks.values())
         and bundle.xml_sha256 == digest(raw)
         and len(heat.geometry(bundle, inputs)) == shape["passes"]
         and (bundle.executable.round_bytes is None) == (shape["passes"] == 1),
-        f"NICusage XML cannot be replayed: {name} {bundle.checks}",
+        f"VeriCCL XML cannot be replayed: {name} {bundle.checks}",
     )
     return inputs, bundle
 

@@ -1,23 +1,10 @@
-"""Decode the pinned NICusage in-place Simple XML subset, without synthesizing a schedule."""
+"""Decode the pinned VeriCCL in-place Simple XML subset, without synthesizing a schedule."""
 
 from collections import Counter, defaultdict
 from graphlib import TopologicalSorter
 from xml.etree import ElementTree as ET
 
 from .plan import OPS, M, require
-
-ORIGINAL = b'minBytes="2147483648" maxBytes="2147483649"'
-
-
-def activate(raw, case):
-    """Change only the inclusive lower and exclusive upper dispatch bounds."""
-    d = case.mib * M
-    marker = f'minBytes="{d}" maxBytes="{d + 1}"'.encode()
-    head, rest = raw.split(b"\n", 1)
-    require(head.count(ORIGINAL) == 1, "unexpected NICusage header")
-    result = head.replace(ORIGINAL, marker) + b"\n" + rest
-    require(result.replace(marker, ORIGINAL, 1) == raw, "non-header change")
-    return result
 
 
 def geometry(raw, case, buf):
@@ -31,12 +18,12 @@ def geometry(raw, case, buf):
         and head.get("inplace") == "1"
         and head.get("ngpus") == str(case.ranks)
         and width in (1, 2, 4, 8)
-        and (int(head.get("minBytes")), int(head.get("maxBytes"))) == (d, d + 1)
+        and (int(head.get("minBytes")), int(head.get("maxBytes"))) == (4 * M, 2048 * M + 1)
         and n > 0
         and d % (4 * n) == 0
         and (case.op != "ag" or n % case.ranks == 0)
         and buf in (case.cap, case.cap // 2, case.cap // 4),
-        "wrong activation or NIC configuration",
+        "wrong VeriCCL XML header or transfer configuration",
     )
     piece = d // n
     step = min(piece, buf * M // 2)

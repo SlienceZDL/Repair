@@ -1,4 +1,4 @@
-"""Select matched historical schedules using screen measurements only."""
+"""Select only directed solver pairs, using in-place screen measurements only."""
 
 from fractions import Fraction
 
@@ -15,47 +15,74 @@ def in_band(op, x, y):
     return lo * decimal(x) <= 100 * decimal(y) <= hi * decimal(x)
 
 
-def matches(case, medians, target):
-    """Include every eligible final even when there is no matching initial."""
-    pairs = catalog()["pairs"]
-    finals = []
-    best = None
+def measured_pairs(case, medians, target):
+    """Source size is provenance, never a filter on the measurement size."""
+    subset = set(names(case.group))
     for b, table in medians.items():
         require(
-            set(table) == set(names(case.group))
-            and int(b) in (case.cap, case.cap // 2, case.cap // 4),
+            set(table) == subset and int(b) in (case.cap, case.cap // 2, case.cap // 4),
             "incomplete screen",
         )
-        for entry, y in table.items():
-            delta = abs(decimal(y) - decimal(target))
-            if best is None or delta < best[0]:
-                best = (delta, entry, int(b), y)
-            if not near(y, target):
+        for value in table.values():
+            decimal(value)
+        for pair_id, info in catalog()["pairs"].items():
+            a, z = pair_id.split("|")
+            if a not in subset:
                 continue
-            candidates = []
-            for name, x in table.items():
-                if name == entry or not in_band(case.op, x, y):
-                    continue
-                candidates.append(dict(initial=name, x=x, score=pairs[key(name, entry)]["score"]))
-            candidates.sort(key=lambda a: (-a["score"], a["initial"]))
-            finals.append(dict(buf=int(b), final=entry, y=y, matches=candidates))
-    require(best is not None, "empty screen")
+            x, y = table[a], table[z]
+            yield dict(
+                pair_id=info["pair_id"],
+                initial=a,
+                final=z,
+                buf=int(b),
+                x=x,
+                y=y,
+                score=info["score"],
+                source_mib=info["source_mib"],
+                near_target=near(y, target),
+                ratio_ok=in_band(case.op, x, y),
+            )
+
+
+def matches(case, medians, target):
+    rows = list(measured_pairs(case, medians, target))
+    require(rows, "empty screen")
+
+    def order(r):
+        # A tie on measured final bandwidth favors a qualifying and more similar parent.
+        return (-decimal(r["y"]), not r["ratio_ok"], -r["score"], -r["buf"], r["pair_id"])
+
+    fastest = min(rows, key=order)
+    best = min(rows, key=lambda r: (abs(decimal(r["y"]) - decimal(target)), order(r)))
+    finals = {}
+    for r in rows:
+        if not r["near_target"]:
+            continue
+        entry = finals.setdefault(
+            (r["buf"], r["final"]), dict(buf=r["buf"], final=r["final"], y=r["y"], matches=[])
+        )
+        if r["ratio_ok"]:
+            entry["matches"].append(
+                {k: r[k] for k in ("initial", "x", "score", "source_mib", "pair_id")}
+            )
     return dict(
         target=target,
-        nearest=dict(name=best[1], buf=best[2], y=best[3]),
-        finals=finals,
-        eligible_pairs=sum(len(f["matches"]) for f in finals),
+        fastest=fastest,
+        nearest=dict(name=best["final"], buf=best["buf"], y=best["y"]),
+        finals=list(finals.values()),
+        eligible_pairs=sum(len(f["matches"]) for f in finals.values()),
     )
 
 
 def objective(pair, target):
     measured = Fraction(decimal(pair["y"]))
     goal = Fraction(decimal(target))
-    return (-Fraction(str(pair["score"])), abs(measured - goal) / goal, -measured)
+    return (-measured, -Fraction(str(pair["score"])), abs(measured - goal) / goal)
 
 
-def optimize(group, points, reference):
+def optimize(group, points, reference, policy="strict"):
     """Exact dynamic program over the six sizes. State = endpoint of a reachable prefix."""
+    require(policy in ("strict", "fastest"), "unknown policy")
     cases = group_cases(group)
     require(set(points) == {c.name for c in cases}, "need all six screens")
     previous = [((0, 0, 0), (), 0, 0, [])]
@@ -92,11 +119,12 @@ def optimize(group, points, reference):
         )
         reports[c.name] = report
         previous = current
+    strict = min(previous, key=lambda p: p[:2])[4] if previous else []
+    chosen = strict if policy == "strict" else [reports[c.name]["fastest"] for c in cases]
     result = {}
-    if previous:
-        for case, pair in zip(cases, min(previous, key=lambda p: p[:2])[4], strict=True):
-            result[case.name] = dict(
-                **pair,
-                similarity=catalog()["pairs"][key(pair["initial"], pair["final"])],
-            )
-    return dict(group=group, report=reports, selected=result)
+    if chosen:
+        for case, pair in zip(cases, chosen, strict=True):
+            meta = catalog()["pairs"][key(pair["initial"], pair["final"])]
+            similarity = {k: v for k, v in meta.items() if k not in ("source_mib", "pair_id")}
+            result[case.name] = dict(**pair, similarity=similarity)
+    return dict(group=group, policy=policy, report=reports, selected=result)

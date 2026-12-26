@@ -1,0 +1,3 @@
+*.zip binary
+*.csv -text
+SHA256SUMS text eol=lf
