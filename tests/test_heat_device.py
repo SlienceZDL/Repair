@@ -55,7 +55,7 @@ class TraceTests(unittest.TestCase):
     def test_compatibility_output_is_isolated_by_policy(self):
         c = CASES["ag-2x8-64"]
         folder = Path("runs/nic-example")
-        for policy in ("fastest", "strict"):
+        for policy in ("fastest", "strict", "first"):
             exp = Mock(folder=folder, results=folder / policy)
             exp.select.return_value = {c.name: {"pair_id": "test"}}
             exp.measured.return_value = ({}, {})

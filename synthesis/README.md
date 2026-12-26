@@ -30,7 +30,7 @@
 | 切分 | D 为 nccl-tests 的字节数，P 为总 rank 数。AG 每 rank 输入 D/P，`nchunksperloop=P×k`。AR 每 rank 输入 D，`nchunksperloop=8×k`。初始和修复的 k 在 1、2、4、8、16 中取值 |
 | 通道 | 两阶段都搜索 1、2、4、8，不允许其他值。24 个负载的初始宽度和修复请求均覆盖四档。4×8 AG 的 2 GiB 来源只采纳了 2、4、8 通道的 Final。跨尺寸测试时该组仍有四档 Final |
 | 缓冲 | 合成用 AG 4、2 MiB，AR 16、8 MiB。每次求解两侧保持相同缓冲。现场 `full` 另加 AG 1 MiB、AR 4 MiB。`NCCL_BUFFSIZE` 的值以字节传入 |
-| 执行粒度 | 本批每条数据指令 `cnt=1`。每个 chunk 的字节数为 D 除以 `nchunksperloop`，每轮每步传输量取 chunk 和半个缓冲中的较小值，轮数为 chunk 除以该值。本批全部整除，最多 128 轮。在线链路测量下限不约束这里的 XML |
+| 执行粒度 | 本批每条数据指令 `cnt=1`。每个 chunk 的字节数为 D 除以 `nchunksperloop`，每轮每步传输量取 chunk 和半个缓冲中的较小值，轮数为 chunk 除以该值。本批全部整除，最多 256 轮（2×8 AG、2 GiB、16 个 chunk、1 MiB 缓冲）。在线链路测量下限不约束这里的 XML |
 | 求解 | SCIP，每任务一个 CPU 预算、每个模型一个线程、一次一个模型，单模型预算 15 秒。最多一轮修复，修复预算 120 秒，任务预算 600 秒。预算在检查点执行，实际墙钟时间可能更长 |
 
 **为什么需要补丁**　原版 `PrimaryWorkflow` 初始合成会按 atom 调用 `symmetric_candidates`。结构和分区再合成原先按 hierarchy 进入通用 `plan_hierarchy`，未沿用这个选择。补丁让存在 `symmetric_sketch` 的再合成也调用原生对称规划器。其他规划分支和验证、代价、采纳规则保留。四台开发机修改后 `vericcl/tuning/resynthesis.py` 的 SHA-256 均为 `efbad139dfc20b7e939ea432ba36ffb17cf3738ba090774df201cbe82bff9604`。

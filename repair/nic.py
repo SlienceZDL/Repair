@@ -1,4 +1,4 @@
-"""Time each distinct VeriCCL XML across six sizes and select genuine directed repairs."""
+"""Screen genuine VeriCCL repairs exhaustively or stop at the first eligible six-size curve."""
 
 import argparse
 import csv
@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 from statistics import median
 
-from . import bench, site, targets
+from . import bench, nic_first, site, targets
 from .binding import bind
 from .nic_catalog import (
     INDEX_SHA,
@@ -55,9 +55,14 @@ def reporting():
             yield side, "report", str(i)
 
 
-def describe(cases, profile):
+def describe(cases, profile, first=False):
     targets.load()
     print(len(prepared()), "unique XMLs", len(catalog()["pairs"]), "directed repairs")
+    label = "screen_mpirun_max" if first else "screen_mpirun"
+    if first:
+        print(
+            "first feasible curve; screen_mpirun_min_if_matched", len(cases) * 2 * (1 + RACE_ROUNDS)
+        )
     total = 0
     for case in cases:
         data = [xml(n, case, b)[1] for b, n in lineup(case, profile)]
@@ -74,11 +79,11 @@ def describe(cases, profile):
             max(v["step_bytes"] for v in data),
             "max_passes",
             max(v["passes"] for v in data),
-            "screen_mpirun",
+            label,
             count,
         )
     print(
-        "screen_mpirun",
+        label,
         total,
         "formal_mpirun_if_selected",
         len(cases) * len(list(reporting())),
@@ -89,7 +94,7 @@ def describe(cases, profile):
 
 class Experiment:
     def __init__(self, folder, profile, reference, policy="fastest"):
-        require(policy in ("fastest", "strict"), "unknown policy")
+        require(policy in ("fastest", "strict", "first"), "unknown policy")
         self.folder = folder
         self.policy = policy
         self.results = folder / policy
@@ -116,6 +121,7 @@ class Experiment:
                 report_rounds=FORMAL_ROUNDS,
                 tolerance_percent=targets.LIMIT_PCT,
                 bounds_percent=BOUNDS,
+                **({"early_stop": "first-feasible-v1"} if self.policy == "first" else {}),
             ),
         )
 
@@ -175,6 +181,8 @@ class Experiment:
         print("pilot only", c.name, n, "B_MiB", b, "in_place_GBs", y, flush=True)
 
     def screen(self, c):
+        if self.policy == "first":
+            return self.first_screens([c], set(), create=True)
         for b, n, mode, index in screening(c, self.profile):
             root = self.root(c) / "screen" / f"b{b}" / n / index
             require(
@@ -183,13 +191,17 @@ class Experiment:
             )
             self.run_one(root, c, self.raw / c.group, n, b, mode)
         medians = self.screened(c, set(), create=True)
-        pilot = matches(c, medians, self.reference[c.name])
-        bind(self.root(c) / "matches.json", pilot)
+        self.screen_report(c, medians, self.root(c))
+
+    def screen_report(self, c, medians, folder):
+        partial_screen = self.policy == "first"
+        pilot = matches(c, medians, self.reference[c.name], partial=partial_screen)
+        bind(folder / "matches.json", pilot)
         ranked = sorted(
-            measured_pairs(c, medians, self.reference[c.name]),
+            measured_pairs(c, medians, self.reference[c.name], partial=partial_screen),
             key=lambda r: (-r["y"], r["pair_id"], -r["buf"]),
         )
-        path = self.root(c) / "ranking.csv"
+        path = folder / "ranking.csv"
         with path.with_suffix(".part").open("w", newline="") as f:
             out = csv.writer(f)
             out.writerow(
@@ -224,6 +236,20 @@ class Experiment:
                     ]
                 )
         path.with_suffix(".part").replace(path)
+        if partial_screen:
+            print(
+                c.name,
+                "measured XML/buffer configurations",
+                sum(map(len, medians.values())),
+                "of",
+                len(lineup(c, self.profile)),
+                "eligible pairs",
+                pilot["eligible_pairs"],
+                "nearest measured Final",
+                pilot["nearest"],
+                flush=True,
+            )
+            return
         winner = pilot["fastest"]
         print(
             c.name,
@@ -261,10 +287,93 @@ class Experiment:
         bind(path, dict(medians=medians, values=samples, receipts=hashes, xml=ids))
         return medians
 
+    def first_endpoint(self, c, b, name, used, allow_launch):
+        """A configuration is complete only after one check and five distinct timings."""
+        folder = self.raw / c.group
+        expected = catalog()["items"][name]["sha256"]
+        require(sha(folder / (name + ".xml")) == expected, "screen XML changed")
+        jobs = [("check", "check")] + [("race", str(i)) for i in range(RACE_ROUNDS)]
+        endpoint = self.root(c) / "screen" / f"b{b}" / name
+        marker = endpoint / "complete.json"
+        launch = allow_launch and not marker.exists()
+        samples, hashes = [], {}
+
+        def collect():
+            for mode, index in jobs:
+                root = endpoint / index
+                receipt = root / "result.json"
+                if launch and not receipt.is_file():
+                    self.run_one(root, c, folder, name, b, mode)
+                require(receipt.is_file(), f"missing {mode} receipt at {root}")
+                value = bench.evidence(root, c, name, b, mode, expected, used)
+                hashes[index] = sha(receipt)
+                if mode == "race":
+                    samples.append(value)
+
+        if launch:
+            self.perform(c, "screen", collect)
+        else:
+            require(marker.is_file(), f"missing completed screen at {endpoint}")
+            collect()
+        bind(marker, hashes)
+        return expected, hashes, samples
+
+    def first_screens(self, cases, used, create=False):
+        """Launch only the next required XML, or replay exactly that sequence from receipts."""
+        preview = len(cases) == 1
+        folders = {c.name: self.root(c) / "preview" if preview else self.root(c) for c in cases}
+        evidence = {
+            c.name: dict(
+                values={}, receipts={}, xml={}, order=[], limit=len(lineup(c, self.profile))
+            )
+            for c in cases
+        }
+
+        def measure(c, b, name):
+            data = evidence[c.name]
+            sealed = (self.root(c) / "screen.json").exists() or (
+                folders[c.name] / "screen.json"
+            ).exists()
+            expected, hashes, samples = self.first_endpoint(c, b, name, used, create and not sealed)
+            data["xml"][name] = expected
+            data["order"].append([b, name])
+            data["receipts"][f"b{b}/{name}"] = hashes
+            data["values"].setdefault(str(b), {})[name] = samples
+            return median(samples)
+
+        if not create:
+            require(
+                all((d / "screen.json").is_file() for d in folders.values()),
+                "run screen --group first (a one-size preview alone cannot lock a curve)",
+            )
+        points = nic_first.search(cases, buffers(cases[0], self.profile), self.reference, measure)
+        for c in cases:
+            data = evidence[c.name]
+            data.update(medians=points[c.name], preview=preview, configurations=len(data["order"]))
+            bind(folders[c.name] / "screen.json", data)
+            if create:
+                self.screen_report(c, points[c.name], folders[c.name])
+        return points
+
     def select(self, group, used, create=False):
         cases = group_cases(group)
-        points = {c.name: self.screened(c, used) for c in cases}
+        if self.policy == "first":
+            points = self.first_screens(cases, used)
+        else:
+            points = {c.name: self.screened(c, used) for c in cases}
         record = optimize(group, points, self.reference, self.policy)
+        if self.policy == "first":
+            total = sum(len(lineup(c, self.profile)) for c in cases)
+            tested = sum(len(table) for case in points.values() for table in case.values())
+            record["screening"] = dict(
+                stop="first_feasible" if record["selected"] else "no_feasible_curve",
+                configurations=tested,
+                limit=total,
+                screen_mpirun=tested * (1 + RACE_ROUNDS),
+                saved_mpirun=(total - tested) * (1 + RACE_ROUNDS),
+            )
+            if create:
+                print(group, record["screening"], flush=True)
         record["screen_sha"] = {c.name: sha(self.root(c) / "screen.json") for c in cases}
         path = self.results / "groups" / (group + ".json")
         require(create or path.is_file(), "run select first")
@@ -460,7 +569,7 @@ class Experiment:
             ),
         )
         print(out, "measured", len(data), "failures", failures)
-        return not failures if self.policy == "strict" else len(data) == 6 * len(groups)
+        return len(data) == 6 * len(groups) if self.policy == "fastest" else not failures
 
 
 def main():
@@ -483,7 +592,12 @@ def main():
     )
     p.add_argument("--session", default="size01")
     p.add_argument("--buffers", choices=("full", "cap"), default="full")
-    p.add_argument("--policy", choices=("fastest", "strict"), default="fastest")
+    p.add_argument("--policy", choices=("fastest", "strict", "first"), default="fastest")
+    p.add_argument(
+        "--early-stop",
+        action="store_true",
+        help="select --policy first: stop at the first feasible strict six-size curve",
+    )
     p.add_argument("--number", type=int, help="XML number for smoke only")
     p.add_argument("--fonts", type=Path, help="Times New Roman directory for plot")
     p.add_argument(
@@ -493,6 +607,10 @@ def main():
     scope.add_argument("--group", choices=targets.GROUPS)
     scope.add_argument("--case", choices=CASES)
     a = p.parse_args()
+    if a.early_stop:
+        a.policy = "first"
+    if a.policy == "first":
+        print("policy=first: stop at first feasible strict curve; results in first/")
     require(
         a.action == "plot" or (not a.fonts and not a.compat17),
         "--compat17 and --fonts are only valid for plot",
@@ -511,7 +629,7 @@ def main():
     else:
         require(a.number is None, "--number is a pilot option")
     if a.action == "plan":
-        describe(cases, a.buffers)
+        describe(cases, a.buffers, first=a.policy == "first")
         return
     site.controller()
     with (BASE / "controller.lock").open("a") as lock:
@@ -546,8 +664,11 @@ def main():
         failed = []
         for g in groups:
             if a.action in ("screen", "all"):
-                for c in cases:
-                    if c.group == g:
+                subset = [c for c in cases if c.group == g]
+                if exp.policy == "first":
+                    exp.first_screens(subset, set(), create=True)
+                else:
+                    for c in subset:
                         exp.perform(c, "screen", partial(exp.screen, c))
                 if a.action == "screen":
                     continue

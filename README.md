@@ -11,15 +11,18 @@
 | AR 2×8 | 52 | 47 | 39 | 40 | 41 | 42 | 80 | 28 | 48 |
 | AR 4×8 | 50 | 44 | 47 | 47 | 44 | 36 | 65 | 27 | 44 |
 
-六个尺寸列按**合成时的尺寸**统计各自不同的有向对。同一对可在多档出现。现场对每组全部 XML 跑六档，合成尺寸与测试尺寸可以不同。
+六个尺寸列按**合成时的尺寸**统计各自不同的有向对。同一对可在多档出现。合成尺寸与测试尺寸可以不同。默认对每组全部 XML 跑六档，开启提前停止后按需测试。
 
 以目标机 nccl-tests 的 in-place algbw 为准。默认 `fastest` 逐点选筛选中位数最高的 Final，`strict` 同时要求参考带宽偏差、提升比和双列严格递增。共用筛选数据，各自锁定同次求解中的前后调度，独立复测。热图使用入选的 64 MiB 原件及相同缓冲区，取自现场 MSCCL 设备轨迹。
+
+**节省筛选时间**　按[现场指南第 4.1 节](docs/nic.md#early-stop)开新会话，设 `POLICY=first`（等价于命令行 `--early-stop`）。单档找到合格配对后暂停，六档首次满足 `strict` 全部条件时结束该组筛选。`nicrun all` 继续锁定配对、独立复测和采集热图。提前停止可能错过更快的候选。
 
 在仓库根目录可用 Python 3.12 检查交付物与启动数，无需 GPU。实机命令只在已获授权的容器内执行，禁止将目标机文件外传。
 
 ```bash
 python3.12 -m repair.nic_catalog
 python3.12 -m repair.nic plan --buffers full
+python3.12 -m repair.nic plan --buffers full --early-stop
 ```
 
 分支名仍为 `nicusage-backup`。本版使用针对 24 个工作负载重新合成的调度，旧编号和旧会话不能直接沿用。[旧版本](https://github.com/SlienceZDL/Repair/tree/adae3be77842cf568fc8c5671ac2a8763759974f) 留在 Git 历史中。[main](https://github.com/SlienceZDL/Repair/tree/main) 提供在目标机上另行校准与合成的独立流程。

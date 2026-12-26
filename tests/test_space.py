@@ -200,7 +200,7 @@ class Space(unittest.TestCase):
 
     def test_heat_policy_path(self):
         relative = "runs/nic-size01/{}/events/ag-2x8-64/examples/heat/output/r123456789abcde"
-        for policy in ("fastest", "strict"):
+        for policy in ("fastest", "strict", "first"):
             path = relative.format(policy)
             (space.BASE / path).mkdir(parents=True)
             root, case = space.locate(path)

@@ -26,7 +26,7 @@ def locate(relative):
     if len(parts) == 9 and parts[3] == "events":
         require(
             re.fullmatch("nic-[A-Za-z0-9][A-Za-z0-9_-]{0,27}", parts[1])
-            and parts[2] in ("fastest", "strict"),
+            and parts[2] in ("fastest", "strict", "first"),
             "invalid repair policy",
         )
         # Check the same event suffix as a direct solve. Keep the actual root for packing.
