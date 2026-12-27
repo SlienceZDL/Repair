@@ -70,6 +70,28 @@ def compress_log(path):
     path.unlink()
 
 
+def runtime(case, mode, buf, path, log):
+    exe = BIN / ("all_gather_perf" if case.op == "ag" else "all_reduce_perf")
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("NCCL_", "MSCCL_", "VERICCL_", "NCCLTESTS_"))
+    }
+    require(env.get("CUDA_VISIBLE_DEVICES", "0,1,2,3,4,5,6,7") == "0,1,2,3,4,5,6,7", "GPU remapping")
+    env.update(
+        environment(buf),
+        NCCL_NET="IB",
+        CUDA_DEVICE_ORDER="PCI_BUS_ID",
+        VERICCL_TRACE_ENABLE="0",
+        MSCCL_XML_FILES=str(path),
+        NCCL_DEBUG_FILE=str(log),
+        NCCL_DEBUG="TRACE" if mode == "check" else "INFO",
+        NCCL_DEBUG_SUBSYS="INIT,ENV,NET,COLL" if mode == "check" else "INIT,ENV,NET",
+        CUDA_CACHE_PATH=str(BASE / "cuda-cache"),
+    )
+    return exe, env
+
+
 def main():
     action, key, mode, b, digest, token, *args = sys.argv[1:]
     case, buf = CASES[key], int(b)
@@ -104,24 +126,7 @@ def main():
     identity(HOSTS[case.nodes][rank // 8])
     log = logfile(token, rank)
     require(not log.exists(), "log exists")
-    exe = BIN / ("all_gather_perf" if case.op == "ag" else "all_reduce_perf")
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("NCCL_", "MSCCL_", "VERICCL_", "NCCLTESTS_"))
-    }
-    require(env.get("CUDA_VISIBLE_DEVICES", "0,1,2,3,4,5,6,7") == "0,1,2,3,4,5,6,7", "GPU remapping")
-    env.update(
-        environment(buf),
-        NCCL_NET="IB",
-        CUDA_DEVICE_ORDER="PCI_BUS_ID",
-        VERICCL_TRACE_ENABLE="0",
-        MSCCL_XML_FILES=str(path),
-        NCCL_DEBUG_FILE=str(log),
-        NCCL_DEBUG="TRACE" if mode == "check" else "INFO",
-        NCCL_DEBUG_SUBSYS="INIT,ENV,NET,COLL" if mode == "check" else "INIT,ENV,NET",
-        CUDA_CACHE_PATH=str(BASE / "cuda-cache"),
-    )
+    exe, env = runtime(case, mode, buf, path, log)
     os.execve(exe, [str(exe), *parameters(case, mode)], env)
 
 

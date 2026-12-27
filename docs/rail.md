@@ -1,5 +1,7 @@
 # 在 A100 上检验单份 VeriCCL 调度的带宽
 
+要在全部空闲双机组合上逐份实测两家的 XML，使用[跨节点复测指南](survey.md)。该实验独立保存结果。
+
 **目标**　在同一算子、节点数、消息量和固定缓冲下，从本轮 VeriCCL 原生 Initial 和 Final 中寻找 in-place algbw 最高的调度。用锁定调度的独立复测中位数与[历史表](../references/A100-Algbw.md)的 SyCCL 列比较。先跑 4 MiB，再按可用窗口扩展至六档。
 
 ## 1　范围与证据

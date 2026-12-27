@@ -26,6 +26,7 @@ from .plan import (
     PY,
     SRC,
     addresses,
+    placement,
     environment,
     read,
     require,
@@ -100,7 +101,9 @@ def identity(host):
     return bond0()
 
 
-def controller(*, maintenance=False):
+def controller(*, maintenance=False, survey=False):
+    if not survey:
+        require(not (BASE / "survey-active.csv").exists(), "recover interrupted survey first")
     require(
         identity(CONTROLLER) == addresses()[CONTROLLER] and os.getenv("REPAIR_ON_SITE") == "1",
         "source env.sh inside the authorized gpu3 container",
@@ -386,6 +389,10 @@ def verify_bond(i, net, port):
     )
 
 
+class Occupied(ValueError):
+    pass
+
+
 def inspect(host, full):
     ip = identity(host)
     require(shutil.disk_usage(BASE).free >= 12 * GIB, "insufficient worker disk")
@@ -406,12 +413,11 @@ def inspect(host, full):
         require(
             int(index) == i and "A100" in name and "SXM" in name and int(total) > 76000, "GPU mismatch"
         )
-        require(int(mem) < 1024 and int(use) == 0, f"{host} GPU {i} busy")
+        if int(mem) >= 1024 or int(use) != 0:
+            raise Occupied(f"{host} GPU {i} busy")
         ids.append(uid)
-    require(
-        not command(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"]),
-        f"{host} visible compute processes",
-    )
+    if command(["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"]):
+        raise Occupied(f"{host} visible compute processes")
     if not full:
         return dict(ip=ip, ids=ids)
     from vericcl.verification.online.remote import physical_cores, rdma_inventory
@@ -454,9 +460,9 @@ def inspect(host, full):
     )
 
 
-def ready(nodes, full=False):
-    controller()
-    hosts = HOSTS[nodes]
+def ready(nodes, full=False, *, hosts=None, survey=False):
+    controller(survey=survey)
+    hosts = placement(nodes, hosts)
     if not full:
         # Let NVML's utilization sampling window clear after our last process exits.
         time.sleep(1.2)
@@ -469,18 +475,19 @@ def ready(nodes, full=False):
     return answers
 
 
-def mpi_test(nodes, info):
+def mpi_test(nodes, info, hosts=None):
     """Check rankfile placement over the exact MPI and container SSH route, without a CUDA call."""
     from vericcl.verification.online.remote import unbound_rankfile
 
     from .plan import Case, mapping
 
+    hosts = placement(nodes, hosts)
     ips = addresses()
     with tempfile.TemporaryDirectory(dir=BASE / "tmp") as d:
         ranks = Path(d) / "ranks"
         ranks.write_bytes(
             unbound_rankfile(
-                mapping(Case("ag", nodes, 64)),
+                mapping(Case("ag", nodes, 64), hosts),
                 lambda ip: ip == ips[CONTROLLER],
                 {ips[h]: v["cores"] for h, v in info.items()},
             )
@@ -505,6 +512,7 @@ def mpi_test(nodes, info):
                 "repair.site",
                 "placement",
                 nodes,
+                *hosts,
             ],
             timeout=120,
         )
@@ -522,9 +530,14 @@ if __name__ == "__main__":
         refresh(*args)
     elif action == "placement":
         i = int(os.environ["OMPI_COMM_WORLD_RANK"])
-        identity(HOSTS[int(args[0])][i // 8])
+        identity(placement(int(args[0]), args[1:] or None)[i // 8])
         require(int(os.environ["OMPI_COMM_WORLD_LOCAL_RANK"]) == i % 8, "MPI local rank")
         print("PLACED", i)
+    elif action == "available":
+        try:
+            print(json.dumps(inspect(args[0], False)))
+        except Occupied:
+            print("null")
     elif action == "space":
         print(json.dumps(dict(ip=identity(args[0]), free=shutil.disk_usage(BASE).free)))
     elif action == "files":

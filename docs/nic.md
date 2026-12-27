@@ -1,5 +1,7 @@
 # 在 A100 容器内测试 VeriCCL 分尺寸修复对
 
+要在全部空闲双机组合上逐份实测两家的 XML，使用[跨节点复测指南](survey.md)。该实验独立保存结果。
+
 gpu3 负责分发、启动 MPI、汇总带宽和采集轨迹。先完成第 1 节。已有 Repair 部署走第 2 节，新部署走第 3 节。两条路径在第 4 节汇合。推荐用第 5 节先完成双机，再完成四机。要降低筛选开销，参见[第 4.1 节的提前停止选项](#early-stop)。
 
 配对实验合并两批 VeriCCL 求解，按 XML 内容去重，保留同次求解中确实采纳且两端均满足单卡 TB 限制的修复。共 **178 份可配对 XML、115 份不同 Final、284 个有向对**。文件号沿用发布编号，允许有空缺。要比较同尺寸下 Initial 或 Final 能否达到 SyCCL，改用[单份调度实验](rail.md)，其候选范围和验收规则不同。
@@ -20,6 +22,8 @@ gpu3 负责分发、启动 MPI、汇总带宽和采集轨迹。先完成第 1 �
 - `fastest` 的优化范围是本批候选中的真实 Final 和选定的缓冲档位。`strict` 沿用 [A100 参考表](../references/A100-Algbw.md) 及历史要求，两条曲线都要随尺寸严格递增。这两种全量策略共用筛选数据，正式实验分别保存。`first` 用独立会话，优先满足提升倍数区间，整组无解时仅取消该区间。第 6 节说明选择规则。基于实测增益筛出的子集不代表无条件平均修复收益。
 - 三种策略都只将同一次求解中的 Initial 和 Final 配在一起。五次筛选计时取中位数，锁定后独立计时三次。四张热图用各组正式带宽实验 64 MiB 的原 XML、相同 `NCCL_BUFFSIZE` 和 GPU 顺序，两侧分别采集 5 次，取实测总时长居中的完整轨迹。模型预测不参与画图。
 - 只在本人已登录、已授权的现有容器内运行。容器外限 `nvidia-smi` 等低权限只读检查。仅从许可源拉取代码及依赖。gpu3 可向已核实的参与容器单向 scp，内部 MPI、命令和结果回传沿原有授权通道。现场只允许在终端人工复制获准的表格文本。禁止上传文件、向外 scp、推送 Git、通过编码转移文件、修改宿主机或其他容器、停止他人任务。下文 `export` 仅在本容器内校验并写表。
+
+<a id="site-check"></a>
 
 ## 1　核对目标环境与可用窗口
 
@@ -56,6 +60,8 @@ done
 | 实际通信库 | 历史环境的 `/mnt/agtest/msccl/build/lib` 是原实验库。这里沿用 Repair 私有编译的带跟踪能力的 MSCCL，测试与轨迹都指向 `/root/repair-a100/rt/build/lib/libnccl.so.2`。避免系统、E2ETrain 或 PyTorch 的其他 NCCL 混入。库构建和现场负载都可能影响与参考表的接近程度 |
 | 空间与控制 | gpu3 至少 32 GiB 可用。首次 stage 的工作端要求大于 16 GiB，运行时至少 12 GiB。另留日志、缓存、轨迹和 inode 余量。检查 SSH 容器口 17997、控制口 39517 和内部 MPI 通信已获授权。不要修改网络配置 |
 
+<a id="update-kit"></a>
+
 ## 2　已有 Repair 部署的升级
 
 若 `/root/repair-a100/manifest.json` 存在，先确认没有活动任务、残留进程或未释放的 GPU。对旧 pilot 中断按[恢复说明](recovery.md)检查释放证据。若 VeriCCL 还在 `48a4168`，先按该说明完成原部署升级到 `9057c7a` 并核对旧工作端，停止在启动新求解之前。下列命令用于已安装这个固定版本的 gpu3。已装有新版且清单一致时直接到第 4 节。请使用新的会话名，旧部署的结果只保留作历史对照。
@@ -69,6 +75,7 @@ source /root/repair-a100/Repair/env.sh
     exec 9>>"$BASE/controller.lock"
     flock -n 9
     test ! -e "$BASE/in-progress.json"
+    test ! -e "$BASE/survey-active.csv"
     test "$(git remote get-url origin)" = https://github.com/SlienceZDL/Repair.git
     git diff --exit-code HEAD --
     test "$(git -C "$BASE/VeriCCL" rev-parse HEAD)" = 9057c7a4f52636447b4157a0c28da159269f7ba3
@@ -94,6 +101,8 @@ source /root/repair-a100/Repair/env.sh
 ```
 
 脚本使用 detached HEAD 固定拉取到的提交。在新清单生效前若失败，先解决本次失败再切换。需要退回时在没有作业的独占窗口，用 `git switch --detach "$(cat "$backup/repair.before")"` 恢复旧工具代码，`backup` 需先赋值为上面打印的实际目录。将新清单和新 `stage.tar` 另存，按移动情况移回旧清单和旧包，复查 `"$PY" -m repair.site files gpu3`。已刷新过的工作端也要逐一核实、恢复匹配的版本，禁止混用两种清单。旧实验目录不做覆盖。
+
+<a id="new-install"></a>
 
 ## 3　首次部署
 

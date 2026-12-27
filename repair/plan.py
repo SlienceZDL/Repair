@@ -358,6 +358,13 @@ def addresses():
     return data
 
 
-def mapping(case):
+def placement(nodes, hosts=None):
+    hosts = tuple(hosts) if hosts is not None else HOSTS[nodes]
+    require(len(hosts) == len(set(hosts)) == nodes and set(hosts) <= set(HOSTS[4]), "rank hosts")
+    return hosts
+
+
+def mapping(case, hosts=None):
+    hosts = placement(case.nodes, hosts)
     ips = addresses()
-    return [dict(rank=i, host=ips[HOSTS[case.nodes][i // 8]], device=i % 8) for i in range(case.ranks)]
+    return [dict(rank=i, host=ips[hosts[i // 8]], device=i % 8) for i in range(case.ranks)]

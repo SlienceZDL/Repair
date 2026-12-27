@@ -42,7 +42,11 @@ def parse(text, case, mode):
     )
     table = [r.split() for r in text.splitlines() if re.match(r"^\s*[0-9]+\s+[0-9]+\s+", r)]
     require(len(table) == 1 and len(table[0]) == 13, "expected one nccl-tests v2.14 row")
-    row = table[0]
+    return parse_row(table[0], case, c)
+
+
+def parse_row(row, case, c):
+    d = case.mib * M
     require(
         row[:5] == [str(d), str(case.total // 4), "float", "none" if case.op == "ag" else "sum", "-1"],
         "wrong type, count or size",
@@ -84,6 +88,44 @@ def evidence(root, case, side, buf, mode, digest, used=None):
     return saved["values"]["algbw"]
 
 
+def mpi_command(case, rankfile, module, common):
+    return [
+        str(MPI / "bin/mpirun"),
+        "--prefix",
+        str(MPI),
+        "--timeout",
+        "900",
+        "--bind-to",
+        "none",
+        "--rankfile",
+        str(rankfile),
+        "--mca",
+        "pml",
+        "ob1",
+        "--mca",
+        "btl",
+        "tcp,self,vader",
+        "--mca",
+        "osc",
+        "^ucx",
+        "-np",
+        str(case.ranks),
+        "--wdir",
+        str(KIT),
+        "-x",
+        "PYTHONPATH",
+        "-x",
+        "LD_LIBRARY_PATH",
+        "-x",
+        "PYTHONNOUSERSITE",
+        str(PY),
+        "-m",
+        module,
+        "exec",
+        *common,
+    ]
+
+
 def launch(dest, case, folder, side, buf, mode, inventory, check, *,
            archive_logs=False, staged=None):
     from vericcl.verification.online.remote import unbound_rankfile
@@ -121,41 +163,7 @@ def launch(dest, case, folder, side, buf, mode, inventory, check, *,
         )
     )
     common = [case.name, mode, str(buf), digest, token]
-    cmd = [
-        str(MPI / "bin/mpirun"),
-        "--prefix",
-        str(MPI),
-        "--timeout",
-        "900",
-        "--bind-to",
-        "none",
-        "--rankfile",
-        str(rankfile),
-        "--mca",
-        "pml",
-        "ob1",
-        "--mca",
-        "btl",
-        "tcp,self,vader",
-        "--mca",
-        "osc",
-        "^ucx",
-        "-np",
-        str(case.ranks),
-        "--wdir",
-        str(KIT),
-        "-x",
-        "PYTHONPATH",
-        "-x",
-        "LD_LIBRARY_PATH",
-        "-x",
-        "PYTHONNOUSERSITE",
-        str(PY),
-        "-m",
-        "repair.rank",
-        "exec",
-        *common,
-    ]
+    cmd = mpi_command(case, rankfile, "repair.rank", common)
     output = dest / (token + ".txt")
     write(dest / (token + ".json"), dict(cmd=cmd, binding=identity))
     with output.open("x") as log:

@@ -23,6 +23,17 @@ def describe(raw):
         "expected A100-sized Simple input",
     )
     tb = max(map(len, root))
+    scratch = {}
+    if any(t.get("type") == "s" and t.get("srcbuf") == "s" for t in root.iter("step")):
+        # For a VeriCCL temporary use the logical chunk, never the scratch address.
+        from repair.nicxml import Replay
+        from repair.plan import Case
+
+        replay = Replay(raw, Case(op, ranks // 8, 4))
+        for send, recv in replay.paired.items():
+            ids = replay.sources["v-" + replay.ident[recv]]
+            scratch[send] = min(ids) % replay.count if op == "ar" else min(ids)
+
     for gpu in root:
         rank = int(gpu.get("id"))
         for block in gpu:
@@ -32,8 +43,10 @@ def describe(raw):
                 if step.get("type") != "s":
                     continue
                 # In-place AG local input is an alias for its rank segment of the output.
-                require(step.get("srcbuf") in ("i", "o") and dst >= 0, "unsupported send")
+                require(step.get("srcbuf") in ("i", "o", "s") and dst >= 0, "unsupported send")
                 off = int(step.get("srcoff"))
+                if step.get("srcbuf") == "s":
+                    off = scratch[rank, int(block.get("id")), int(step.get("s"))]
                 if op == "ag" and step.get("srcbuf") == "i":
                     off += rank * count // ranks
                 queues[rank, dst, ch].extend(range(off, off + int(step.get("cnt"))))
