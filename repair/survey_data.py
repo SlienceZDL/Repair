@@ -1,4 +1,4 @@
-"""Frozen survey inputs. Only raw XMLs in the three pinned archives are executable."""
+"""Frozen survey inputs. Only raw XMLs in pinned archives are executable."""
 
 import csv
 import os
@@ -94,9 +94,13 @@ def catalog():
 
 
 def xml(r):
-    archive = {"test": PACK, "ablation": PACK, "rail": nc.RAIL_ARCHIVE, "pairs": nc.ARCHIVE}[
-        r["source"]
-    ]
+    archive = {
+        "latency": ROOT / "vericcl-latency.zip",
+        "test": PACK,
+        "ablation": PACK,
+        "rail": nc.RAIL_ARCHIVE,
+        "pairs": nc.ARCHIVE,
+    }[r["source"]]
     with ZipFile(archive) as z:
         raw = z.read(r["member"])
     require(nc.digest(raw) == r["sha256"], "XML digest")

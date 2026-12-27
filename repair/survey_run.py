@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from . import bench, site
-from .plan import BASE, CASES, M, addresses, mapping, require, sha
+from .plan import BASE, CASES, SIZES, M, addresses, mapping, require, sha
 from .survey_data import (
     CATSHA,
     PROTOCOL,
@@ -29,7 +29,7 @@ from .survey_data import (
     verify,
     xml,
 )
-from .survey_worker import SWEEP, machines, parse, staged
+from .survey_worker import SWEEP, anonymous_file, machines, parse, staged
 from .targets import decimal
 
 ACTIVE = BASE / "survey-active.csv"
@@ -58,7 +58,7 @@ def exclusive(recovery=False):
         yield
 
 
-def configuration(root, profile, both):
+def configuration(root, profile, both, *, latency_index=None, fixed_mib=None):
     cfg = {
         "session": root.name,
         "protocol": PROTOCOL,
@@ -70,6 +70,8 @@ def configuration(root, profile, both):
         "kit": site.read(BASE / "manifest.json")["kit"],
         "reference": site.sha(site.KIT / "references/A100-Algbw.md"),
     }
+    if latency_index:
+        cfg.update(protocol="latency-v1", index=latency_index, fixed_mib=str(fixed_mib or ""))
     p = root / "config.csv"
     if p.exists():
         require(read_csv(p) == [cfg], "session, protocol, buffers, or installation changed")
@@ -97,7 +99,15 @@ def bind(root, inventory):
     return rows
 
 
-def journal(root, config):
+def sizes_for(config, default=SWEEP):
+    if not config.get("fixed_mib"):
+        return default
+    m = int(config["fixed_mib"])
+    require(config["protocol"] == "latency-v1" and m in SIZES, "unexpected fixed size")
+    return (m,)
+
+
+def journal(root, config, *, items=None):
     path = root / JOURNAL
     data = {}
     if not path.exists():
@@ -106,7 +116,7 @@ def journal(root, config):
     seen = set()
     for row in read_csv(path):
         ident, code = row["id"], row["placement"]
-        item = catalog()[ident]
+        item = (items if items is not None else catalog())[ident]
         check = row.pop("checksum")
         require(
             row["token"] not in seen
@@ -127,12 +137,19 @@ def journal(root, config):
             "duplicate trial or missing validation",
         )
         if row["status"] == "OK":
-            for m in SWEEP:
+            for m in sizes_for(config):
                 bw, t, _bus = (decimal(row[f"{k}{m}"]) for k in ("bw", "us", "bus"))
                 require(
                     abs(float(bw) - m * M / float(t) / 1000) <= max(0.006, 0.0021 * float(bw)),
                     "trial timing",
                 )
+                if config.get("protocol") == "latency-v1":
+                    oop, ot = decimal(row[f"oop{m}"]), decimal(row[f"oop_us{m}"])
+                    require(
+                        abs(float(oop) - m * M / float(ot) / 1000)
+                        <= max(0.006, 0.0021 * float(oop)),
+                        "out-of-place timing",
+                    )
         acc.append(row)
     return data
 
@@ -168,10 +185,10 @@ def cleanup(marker):
     ACTIVE.unlink()
 
 
-def recover(root):
+def recover(root, *, items=None):
     with exclusive(True):
         (marker,) = read_csv(ACTIVE)
-        item = catalog()[marker["id"]]
+        item = (items if items is not None else catalog())[marker["id"]]
         code = marker["placement"]
         require(
             root.name == marker["session"]
@@ -203,7 +220,7 @@ def mpi(case, code, inventory, common):
         {ips[h]: inventory[h]["cores"] for h in hosts},
     )
     # Linux mpirun reads its own rankfile on the controller, including remote-only placements.
-    fd = os.memfd_create("ranks")
+    fd = anonymous_file("ranks")
     try:
         os.write(fd, content)
         os.lseek(fd, 0, os.SEEK_SET)
@@ -225,7 +242,9 @@ def mpi(case, code, inventory, common):
 
 def attempt(root, cfg, item, code, inventory, bindings, round_no):
     token = uuid.uuid4().hex
-    case = CASES[item["group"] + "-4"]
+    sizes = sizes_for(cfg)
+    fixed = len(sizes) == 1
+    case = CASES[item["group"] + "-" + str(sizes[0])]
     b = buffer(case.group, cfg["buffers"])
     mode = "check" if not round_no else "race"
     hosts = machines(code)
@@ -264,7 +283,10 @@ def attempt(root, cfg, item, code, inventory, bindings, round_no):
             f.write(raw)
         site.parallel(lambda h: site.copy_to(h, p, p), [h for h in hosts if h != site.CONTROLLER])
         row["status"] = "MPI"
-        proc = mpi(case, code, inventory, [case.name, mode, str(b), item["sha256"], token, code])
+        args = [case.name, mode, str(b), item["sha256"], token, code]
+        if fixed:
+            args.append("fixed")
+        proc = mpi(case, code, inventory, args)
         row["output_sha"] = hashlib.sha256(proc.stdout.encode()).hexdigest()
         if proc.returncode:
             row["status"] = f"MPI_{proc.returncode}"
@@ -273,27 +295,35 @@ def attempt(root, cfg, item, code, inventory, bindings, round_no):
             raise RuntimeError("MPI failed. Inspect containers before recovery.")
         row["status"] = "AUDIT"
         try:
-            values = parse(proc.stdout, case, mode, token)
+            if cfg.get("protocol") == "latency-v1":
+                values = parse(proc.stdout, case, mode, token, paired=True, fixed=fixed)
+            else:
+                values = parse(proc.stdout, case, mode, token)
         except ValueError as err:
             print(str(err), proc.stdout[-1000:], flush=True)
             raise
         row["status"] = "OK"
     finally:
         row["seconds"] = round(time.monotonic() - now, 3)
-        for m in SWEEP:
+        for m in sizes:
             for prefix, k in (("bw", "algbw"), ("us", "time_us"), ("bus", "busbw")):
                 row[f"{prefix}{m}"] = values[m][k] if values else ""
+            if cfg.get("protocol") == "latency-v1":
+                for k in ("oop", "oop_us"):
+                    row[f"{k}{m}"] = values[m][k] if values else ""
         receipt = append(root, row)
         if row["status"] in ("OK", "AUDIT"):
             cleanup(msg)
     return receipt
 
 
-def work(rows, groups, both, allowed, family, data, retry):
+def work(rows, groups, both, allowed, family, data, retry, *, placements=None):
     """Interleave placements. Vary the XML order across groups of machines, not by observed score."""
     streams = []
     for g in groups:
         for code in codes(g, both):
+            if placements is not None and code not in placements:
+                continue
             if not set(code) <= set(allowed):
                 continue
             batches = [[], []]
@@ -328,15 +358,43 @@ def includes(r, family):
     )
 
 
-def run(root, args):
+def run(root, args, *, latency=None):
     with exclusive():
-        rows = verify()
-        cfg = configuration(root, args.buffers, args.both)
-        data = journal(root, cfg)
-        todo = list(
-            work(rows, args.groups, args.both, args.available, args.family, data, args.retry_failed)
-        )
+        if latency is None:
+            rows = verify()
+            cfg = configuration(root, args.buffers, args.both)
+            data = journal(root, cfg)
+            todo = list(
+                work(
+                    rows,
+                    args.groups,
+                    args.both,
+                    args.available,
+                    args.family,
+                    data,
+                    args.retry_failed,
+                )
+            )
+        else:
+            items, index, active, placements = latency
+            cfg = configuration(
+                root, args.buffers, args.both, latency_index=index, fixed_mib=args.fixed_mib
+            )
+            data = journal(root, cfg, items=items)
+            todo = list(
+                work(
+                    active,
+                    args.groups,
+                    args.both,
+                    args.available,
+                    "all",
+                    data,
+                    args.retry_failed,
+                    placements=placements,
+                )
+            )
         ready_codes = set()
+        bound_hosts = {}
         busy = set()
         inventory = {}
         done = 0
@@ -355,12 +413,12 @@ def run(root, args):
                 continue
             if code not in ready_codes:
                 info = site.ready(len(code), True, hosts=hosts)
-                bindings = bind(root, info)
+                bound_hosts[code] = bind(root, info)
                 site.mpi_test(len(code), info, hosts)
                 inventory.update(info)
                 ready_codes.add(code)
             for n in range(completed, REPEATS + 1):
-                receipt = attempt(root, cfg, item, code, inventory, bindings, n)
+                receipt = attempt(root, cfg, item, code, inventory, bound_hosts[code], n)
                 data.setdefault((item["id"], code), []).append(receipt)
             done += 1
             if args.limit and done >= args.limit:
