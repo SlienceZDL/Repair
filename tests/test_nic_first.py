@@ -44,7 +44,7 @@ class SearchTests(unittest.TestCase):
                 bw = float(ref[c.name])
                 return bw if name == y else bw / ratio if name == x else 1
 
-            pts = nic_first.search(cases, nic.buffers(cases[0], "full"), ref, measure)
+            pts = nic_first.search(cases, [cases[0].cap, cases[0].cap // 2, cases[0].cap // 4], ref, measure)
             result = nic_select.optimize(group, pts, ref, "first")
             self.assertFalse(result["ratio_fallback"])
             for c in cases:
@@ -117,7 +117,7 @@ class SearchTests(unittest.TestCase):
         cases = group_cases(group)
         reference = targets.load()
         for profile in ("full", "cap"):
-            buffers = nic.buffers(cases[0], profile)
+            buffers = [4, 2, 1] if profile == "full" else nic.buffers(cases[0], profile)
             seen = set()
 
             def measure(c, b, name):
@@ -272,7 +272,7 @@ class FirstWorkflowTests(unittest.TestCase):
                 self.assertEqual(tested, 12)
             self.assertEqual(calls, {"check": tested + 12, "race": tested * 5, "report": 36})
             self.assertEqual(screen["screen_mpirun"], tested * 6)
-            self.assertEqual(screen["saved_mpirun"], 2376 - tested * 6)
+            self.assertEqual(screen["saved_mpirun"], len(nic.lineup(point, "cap")) * 36 - tested * 6)
             folder = root / "first/修复" / group
             export = read(folder / "export.json")
             self.assertTrue(export["passed"])

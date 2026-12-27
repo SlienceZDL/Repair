@@ -35,16 +35,17 @@ def small_pair(group):
 
 class CatalogTests(unittest.TestCase):
     def test_delivery(self):
-        doc = cat.catalog()
+        doc = cat.historical()
+        active = cat.catalog()
         self.assertEqual(doc["generator"], sha(cat.ROOT / "synthesis/generate.py"))
         self.assertEqual(doc["patch"], sha(cat.ROOT / "synthesis/symmetric-repair.patch"))
-        self.assertEqual(len(cat.prepared()), len(doc["items"]))
+        self.assertEqual(len(cat.prepared()), len(active["items"]))
         self.assertEqual(len({i["sha256"] for i in doc["items"].values()}), len(doc["items"]))
         self.assertEqual(len(list(nic.reporting())), 8)
-        for profile, mult in [("full", 108), ("cap", 36)]:
+        for profile, mult in [("cap", 36), ("4", 36), ("16", 36)]:
             self.assertEqual(
                 sum(len(list(nic.screening(c, profile))) for c in CASES.values()),
-                len(doc["items"]) * mult,
+                len(active["items"]) * mult,
             )
         by_case = defaultdict(set)
         by_pair = defaultdict(set)
@@ -68,11 +69,11 @@ class CatalogTests(unittest.TestCase):
         for c in CASES.values():
             self.assertGreaterEqual(len(by_case[c.name]), 10)
             all_names = cat.names(c.group)
-            self.assertEqual({doc["items"][n]["channels"] for n in all_names}, {1, 2, 4, 8})
+            self.assertEqual({active["items"][n]["channels"] for n in all_names}, {1, 2, 4, 8})
             final_names = {b for _, b in directed(c.group)}
-            self.assertEqual({doc["items"][n]["channels"] for n in final_names}, {1, 2, 4, 8})
+            self.assertEqual({active["items"][n]["channels"] for n in final_names}, {1, 2, 4, 8})
             for n in all_names:
-                for b in nic.buffers(c, "full"):
+                for b in (4, 16):
                     raw, shape = cat.xml(n, c, b)
                     self.assertEqual(raw, cat.original(n))
                     self.assertEqual(

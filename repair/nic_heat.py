@@ -14,7 +14,7 @@ from . import heat
 from .binding import bind as freeze
 from .binding import check_heat
 from .nic_catalog import digest, xml
-from .nicxml import Replay, geometry
+from .nicxml import MAX_TBS, Replay, check_launch, geometry
 from .plan import M, documents, require, sha
 from .selection import SIDES
 
@@ -30,9 +30,12 @@ def decode(folder, case, name, buf):
 
 
 def reconstruct(folder, case, raw, buf):
+    check_launch(raw, case)
     shape = geometry(raw, case, buf)
     # Use the deployment/topology template only. Bind the actual XML's partition.
-    cfg = documents(case, buf, case.tile_counts[0])
+    cfg = documents(case, min(buf, case.cap), case.tile_counts[0])
+    cfg["runtime"]["environment"]["NCCL_BUFFSIZE"] = str(buf * M)
+    cfg["runtime"].setdefault("limits", {})["tbs_per_rank"] = MAX_TBS
     sk = cfg["sketch"]
     sk["hyperparameters"]["slice_size_bytes"] = shape["chunk_bytes"]
     sk["solver"].update(max_channels=8, channel_candidates=[1, 2, 4, 8])

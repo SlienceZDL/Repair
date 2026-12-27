@@ -14,6 +14,9 @@ from .binding import bind
 from .nic_catalog import (
     INDEX_SHA,
     PACK_SHA,
+    RAIL_SHA,
+    RAIL_INDEX,
+    RAIL_SOURCE,
     WEIGHTS,
     catalog,
     digest,
@@ -26,12 +29,13 @@ from .plan import BASE, CASES, PIN, M, addresses, require, sha, write
 from .run import summary
 from .selection import RACE_ROUNDS, SIDES, assess_point, group_cases
 
-PROTOCOL = "VeriCCL-size-pairs-v2"
+PROTOCOL = "VeriCCL-size-pairs-v3"
 FORMAL_ROUNDS = 3
 
 
 def buffers(case, profile):
-    return [case.cap] if profile == "cap" else [case.cap, case.cap // 2, case.cap // 4]
+    require(profile in ("cap", "4", "16"), "unknown fixed buffer")
+    return [case.cap if profile == "cap" else int(profile)]
 
 
 def lineup(case, profile):
@@ -111,6 +115,9 @@ class Experiment:
                 protocol=PROTOCOL,
                 profile=self.profile,
                 catalog=PACK_SHA,
+                rail_catalog=RAIL_SHA,
+                rail_ledger=RAIL_INDEX,
+                rail_vericcl=RAIL_SOURCE,
                 ledger=INDEX_SHA,
                 vericcl=PIN,
                 weights=WEIGHTS,
@@ -145,7 +152,7 @@ class Experiment:
         require(not active.exists(), "inspect the previous job")
         write(
             active,
-            dict(session=self.folder.name, case=c.name, phase=phase, profile=PROTOCOL),
+            dict(session=self.folder.name, case=c.name, phase=phase, profile=getattr(self, "protocol", PROTOCOL)),
         )
         callback()
         active.unlink()
@@ -171,7 +178,7 @@ class Experiment:
         return self.results / "cases" / c.name
 
     def smoke(self, c, n):
-        b = c.cap
+        b = buffers(c, self.profile)[0]
         raw, _ = xml(n, c, b)
         require(sha(self.raw / c.group / (n + ".xml")) == digest(raw), "pilot XML mismatch")
         for mode in ("check", "race"):
@@ -275,7 +282,7 @@ class Experiment:
     def screened(self, c, used, create=False):
         samples = {str(b): {n: [] for n in names(c.group)} for b in buffers(c, self.profile)}
         hashes = {}
-        ids = {n: digest(xml(n, c, c.cap)[0]) for n in names(c.group)}
+        ids = {n: digest(xml(n, c, buffers(c, self.profile)[0])[0]) for n in names(c.group)}
         for n, d in ids.items():
             require(sha(self.raw / c.group / (n + ".xml")) == d, "screen XML changed")
         for b, n, mode, index in screening(c, self.profile):
@@ -637,7 +644,7 @@ def main():
         ),
     )
     p.add_argument("--session", default="size01")
-    p.add_argument("--buffers", choices=("full", "cap"), default="full")
+    p.add_argument("--buffers", choices=("cap", "4", "16"), default="cap")
     p.add_argument("--policy", choices=("fastest", "strict", "first"), default="fastest")
     p.add_argument(
         "--early-stop",

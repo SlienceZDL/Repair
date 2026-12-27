@@ -7,6 +7,29 @@ from xml.etree import ElementTree as ET
 from .plan import OPS, M, require
 
 
+MAX_TBS = 108
+
+
+def thread_blocks(raw, case):
+    """Count GPU-local TB objects, including send, receive and local work."""
+    root = ET.fromstring(raw)
+    require(len(root) == case.ranks and int(root.get("ngpus")) == case.ranks, "rank count")
+    counts = []
+    for rank, gpu in enumerate(root):
+        require(gpu.tag == "gpu" and int(gpu.get("id")) == rank, "GPU order")
+        require(len(gpu) and all(tb.tag == "tb" and int(tb.get("id")) == i
+                                 for i, tb in enumerate(gpu)), "invalid TB ids")
+        counts.append(len(gpu))
+    return counts
+
+
+def check_launch(raw, case):
+    counts = thread_blocks(raw, case)
+    peak = max(counts)
+    require(peak <= MAX_TBS, f"{case.name} rank {counts.index(peak)} has {peak} TBs, limit {MAX_TBS}")
+    return peak
+
+
 def geometry(raw, case, buf):
     head = ET.fromstring(raw.split(b"\n", 1)[0] + b"</algo>")
     n, width = int(head.get("nchunksperloop")), int(head.get("nchannels"))
@@ -22,7 +45,7 @@ def geometry(raw, case, buf):
         and n > 0
         and d % (4 * n) == 0
         and (case.op != "ag" or n % case.ranks == 0)
-        and buf in (case.cap, case.cap // 2, case.cap // 4),
+        and buf in (4, 16, case.cap // 2, case.cap // 4),
         "wrong VeriCCL XML header or transfer configuration",
     )
     piece = d // n

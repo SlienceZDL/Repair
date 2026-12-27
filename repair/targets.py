@@ -44,7 +44,7 @@ def verified(data):
     return text
 
 
-def extract(markdown):
+def extract(markdown, column="VeriCCL algbw"):
     data, seen = {}, set()
     group = header = None
     for original in markdown.splitlines():
@@ -62,7 +62,7 @@ def extract(markdown):
             continue
         cells = [s.strip() for s in line.strip("|").split("|")]
         if not header:
-            require(cells[0] == "size" and cells.count("VeriCCL algbw") == 1, "wrong column")
+            require(cells[0] == "size" and cells.count(column) == 1, "wrong column")
             header = cells
             continue
         require(len(cells) == len(header), "table width")
@@ -73,10 +73,15 @@ def extract(markdown):
         size = int(match[1]) * (1024 if match[2] == "GiB" else 1)
         key = f"{group}-{size}"
         require(key in CASES and key not in data, "bad or duplicate size")
-        value = cells[header.index("VeriCCL algbw")]
+        value = cells[header.index(column)]
         require(re.fullmatch(r"\d+\.\d{2}", value), "expected a decimal, not a speedup")
         data[key] = value
-    canonical(data)
+    if column == "VeriCCL algbw":
+        canonical(data)
+    else:
+        require(set(data) == set(CASES), "expected all 24 reference points")
+        for v in data.values():
+            decimal(v)
     return data
 
 

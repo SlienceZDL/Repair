@@ -10,7 +10,7 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
-from .nicxml import geometry
+from .nicxml import MAX_TBS, check_launch, geometry, thread_blocks
 from .plan import CASES, PIN, require, sha
 from .targets import GROUPS
 
@@ -77,7 +77,7 @@ def key(initial, final):
 
 
 @lru_cache(maxsize=1)
-def catalog():
+def historical():
     require(sha(ARCHIVE) == PACK_SHA and sha(LEDGER) == INDEX_SHA, "wrong VeriCCL release")
     with zipfile.ZipFile(ARCHIVE) as src:
         doc = json.loads(src.read("catalog.json"))
@@ -107,9 +107,123 @@ def catalog():
     return doc
 
 
+RAIL_ARCHIVE = ARCHIVE.with_name("vericcl-rail.zip")
+RAIL_LEDGER = LEDGER.with_name("rail-jobs.csv")
+RAIL_SOURCE = "cf0b71fe1030f446d30e34c26f5f4e9adb9d5070"
+RAIL_SHA = "fb648ab1caa05c721266ff7adde9c3a20ebce01145fe71a5a39e9ddea0854f75"
+RAIL_INDEX = "7b91b0945b77742eb58bc95bfb6b82b57894b90849e7e9756c52252484efc163"
+
+
+@lru_cache(maxsize=1)
+def rail():
+    require(
+        sha(RAIL_ARCHIVE) == RAIL_SHA and sha(RAIL_LEDGER) == RAIL_INDEX, "changed rail release"
+    )
+    with zipfile.ZipFile(RAIL_ARCHIVE) as z:
+        doc = json.loads(z.read("catalog.json"))
+        entries = ["catalog.json", *(v["path"] for v in doc["items"].values())]
+        require(sorted(entries) == sorted(z.namelist()), "unexpected rail archive entry")
+    require(
+        doc["source"] == RAIL_SOURCE and doc["limit"] == MAX_TBS and doc["ledger"] == RAIL_INDEX,
+        "rail provenance",
+    )
+    for name, item in doc["items"].items():
+        g = item["group"]
+        require(
+            g in GROUPS
+            and name.startswith(f"vericcl-{g}-")
+            and name.rsplit("-", 1)[1].isdigit()
+            and item["path"] == f"{g}/{name}.xml"
+            and item["max_tbs"] <= MAX_TBS,
+            "rail name or TB limit",
+        )
+    return doc
+
+
+@lru_cache(maxsize=1)
+def rail_rows():
+    doc = rail()
+    with RAIL_LEDGER.open() as f:
+        rows = tuple(csv.DictReader(f))
+    seen, active = set(), set()
+    for row in rows:
+        c = CASES[row["case"]]
+        require(row["job"] not in seen and row["checks"] == "valid/valid", "job or checks")
+        seen.add(row["job"])
+        for side in ("initial", "final"):
+            item = doc["items"][row[side]]
+            require(
+                c.group == item["group"] and item["sha256"] == row[side + "_sha256"], "source XML"
+            )
+        if row["initial"] != row["final"]:
+            k = key(row["initial"], row["final"])
+            require(
+                row["adopted"] == "1"
+                and c.mib in doc["pairs"][k]["source_mib"]
+                and float(row["initial_model_us"]) > float(row["final_model_us"]),
+                "adoption",
+            )
+            active.add(k)
+        else:
+            require(row["adopted"] == "0", "unchanged incumbent")
+    require({r["case"] for r in rows} == set(CASES) and active == set(doc["pairs"]), "coverage")
+    return rows
+
+
+@lru_cache(maxsize=1)
+def excluded():
+    bad = {}
+    with zipfile.ZipFile(ARCHIVE) as src:
+        for name, info in historical()["items"].items():
+            peak = max(thread_blocks(src.read(info["path"]), CASES[info["group"] + "-64"]))
+            if peak > MAX_TBS:
+                bad[name] = peak
+    return bad
+
+
+@lru_cache(maxsize=1)
+def catalog():
+    """Only two different endpoints of an adopted repair can enter pair experiments."""
+    old = historical()
+    extra = rail()
+    rail_rows()
+    eligible = dict(old["items"])
+    for n, item in extra["items"].items():
+        require(n not in eligible or eligible[n]["sha256"] == item["sha256"], "name collision")
+        eligible[n] = item
+    pairs, used = {}, set()
+    blocked = excluded()
+    for source in (old, extra):
+        for edge, info in source["pairs"].items():
+            a, b = edge.split("|")
+            if a in blocked or b in blocked:
+                continue
+            require(a != b and eligible[a]["group"] == eligible[b]["group"], "bad repair")
+            used.update((a, b))
+            if edge in pairs:
+                prior = pairs[edge]
+                require(info["score"] == prior["score"], "different path similarity")
+                info = dict(prior, source_mib=sorted(set(prior["source_mib"] + info["source_mib"])))
+            pairs[edge] = info
+    return dict(
+        old, items={n: eligible[n] for n in sorted(used)}, pairs=pairs, rail_source=RAIL_SOURCE
+    )
+
+
+@lru_cache(maxsize=12)
+def rail_bytes(name):
+    item = rail()["items"][name]
+    with zipfile.ZipFile(RAIL_ARCHIVE) as z:
+        raw = z.read(item["path"])
+    require(digest(raw) == item["sha256"], "rail digest")
+    return raw
+
+
 @lru_cache(maxsize=10)
 def original(name):
     item = catalog()["items"][name]
+    if name in rail()["items"]:
+        return rail_bytes(name)
     with zipfile.ZipFile(ARCHIVE) as src:
         raw = src.read(item["path"])
     require(digest(raw) == item["sha256"], "changed XML " + name)
@@ -134,10 +248,11 @@ def prepared(target=None):
     rows = {}
     for n, item in catalog()["items"].items():
         raw = original(n)
+        check_launch(raw, CASES[item["group"] + "-64"])
         for c in CASES.values():
             if c.group != item["group"]:
                 continue
-            for b in (c.cap, c.cap // 2, c.cap // 4):
+            for b in (4, 16):
                 shape = geometry(raw, c, b)
                 require(
                     all(shape[k] == item[k] for k in ("channels", "chunks")), "metadata mismatch"
@@ -161,7 +276,9 @@ def main():
     doc = catalog()
     prepared()
     with LEDGER.open() as f:
-        records = list(csv.DictReader(f))
+        records = list(csv.DictReader(f)) + list(rail_rows())
+    records = [r for r in records if key(r["initial"], r["final"]) in doc["pairs"]]
+    print("Excluded above", MAX_TBS, "TB per rank", excluded())
     for g in GROUPS:
         subset = names(g)
         print(
@@ -176,7 +293,7 @@ def main():
             if c.group == g:
                 print(
                     c.name,
-                    len({r["pair_id"] for r in records if r["case"] == c.name}),
+                    len({key(r["initial"], r["final"]) for r in records if r["case"] == c.name}),
                     "source pairs",
                 )
     print(len(records), "solve records", len(doc["pairs"]), "unique directed pairs")

@@ -1,28 +1,20 @@
-# A100 上的 VeriCCL 修复与带宽实验
+# A100 上的 VeriCCL 实验
 
-**[部署、批量跑分、筛选与绘图](docs/nic.md)**　·　[下载 XML 包](xml/vericcl-pairs.zip)　·　[配对与参数](xml/pairs.csv)　·　[合成和验证方法](synthesis/README.md)　·　[历史参考](references/README.md)
+| 实验目标 | 入口 | 运行范围 |
+|---|---|---|
+| 检验 Initial 或 Final 的 in-place algbw 能否达到同尺寸 SyCCL | [单份调度指南](docs/rail.md) · [XML 包](xml/vericcl-rail.zip) · [求解记录](xml/rail-jobs.csv) | 新批次 64 份 XML，24 个测试点，独立复测 |
+| 对比修复前后带宽与实测拥塞热图 | [配对实验指南](docs/nic.md) · [原包](xml/vericcl-pairs.zip) · [原配对](xml/pairs.csv) | 合并两批后的 178 份 XML，284 个有向对。热图复用各组 64 MiB 的正式 XML |
 
-本次从 node3、node4、node131 和 node132 的 **1020 条有效修复记录**中，按内容去重得到 **136 份 VeriCCL XML**，其中 **95 份至少一次被采纳为 Final**。保留 **302 对有方向的 Initial → Final**。一份 XML 可以参与多次独立求解，也可以在不同求解里担任不同角色。配对必须出自同一次求解。
+默认 `--buffers cap` 固定 AG 4 MiB、AR 16 MiB。全场统一用 4 MiB 或 16 MiB 时指定 `--buffers 4` 或 `--buffers 16`，每种配置独立建会话。两条路径都按单卡最多 108 个 TB 执行，自动跳过旧包中的 6 份超限文件。现有部署先按[升级及工作端同步](docs/nic.md)操作。
 
-| 算子与规模 | 4 MiB | 16 MiB | 64 MiB | 256 MiB | 1 GiB | 2 GiB | 合并去重对数 | 不同 Final | 不同 XML |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| AG 2×8 | 35 | 36 | 25 | 17 | 34 | 44 | 77 | 20 | 22 |
-| AG 4×8 | 35 | 35 | 39 | 29 | 44 | 44 | 80 | 20 | 22 |
-| AR 2×8 | 52 | 47 | 39 | 40 | 41 | 42 | 80 | 28 | 48 |
-| AR 4×8 | 50 | 44 | 47 | 47 | 44 | 36 | 65 | 27 | 44 |
-
-六个尺寸列按**合成时的尺寸**统计各自不同的有向对。同一对可在多档出现。合成尺寸与测试尺寸可以不同。默认对每组全部 XML 跑六档，开启提前停止后按需测试。
-
-以目标机 nccl-tests 的 in-place algbw 为准。默认 `fastest` 逐点选筛选中位数最高的 Final，`strict` 同时要求参考带宽偏差、提升比和双列严格递增。共用筛选数据，各自锁定同次求解中的前后调度，独立复测。热图使用入选的 64 MiB 原件及相同缓冲区，取自现场 MSCCL 设备轨迹。
-
-**节省筛选时间**　按[现场指南第 4.1 节](docs/nic.md#early-stop)开新会话，设 `POLICY=first`（等价于 `--early-stop`）。优先寻找满足全部条件的六档曲线。若该组无解，自动复用已测数据，仅取消提升倍数区间，仍要求 Final 在参考值 ±5% 内且修复前后两列各自严格递增。找到第一套合格配对即停，`nicrun all` 继续独立复测和采集热图。正式复测时倍数越界只记录提示。提前停止可能错过更快的候选。
-
-在仓库根目录可用 Python 3.12 检查交付物与启动数，无需 GPU。实机命令只在已获授权的容器内执行，禁止将目标机文件外传。
+在仓库根目录用 Python 3.12 查看计划，无需 GPU。
 
 ```bash
+python3.12 -m repair.rail plan --case ag-2x8-4 --buffers cap --early-stop
 python3.12 -m repair.nic_catalog
-python3.12 -m repair.nic plan --buffers full
-python3.12 -m repair.nic plan --buffers full --early-stop
+python3.12 -m repair.nic plan --buffers cap --early-stop
 ```
 
-分支名仍为 `nicusage-backup`。本版使用针对 24 个工作负载重新合成的调度，旧编号和旧会话不能直接沿用。[旧版本](https://github.com/SlienceZDL/Repair/tree/adae3be77842cf568fc8c5671ac2a8763759974f) 留在 Git 历史中。[main](https://github.com/SlienceZDL/Repair/tree/main) 提供在目标机上另行校准与合成的独立流程。
+[运行时与符号复核](xml/rail-checks.csv) · [发送队列比较](references/rail-structure.csv) · [历史实测参考](references/README.md) · [原合成方法](synthesis/README.md)
+
+本分支 `nicusage-backup` 提供已合成候选和现场实验工具。当前证据覆盖开发机上的生成及验证，A100 上的达标情况由现场结果给出。[main](https://github.com/SlienceZDL/Repair/tree/main) 提供在目标机另行校准与合成的流程。

@@ -88,7 +88,10 @@ def launch(dest, case, folder, side, buf, mode, inventory, check, *,
            archive_logs=False, staged=None):
     from vericcl.verification.online.remote import unbound_rankfile
 
+    from .nicxml import check_launch
+
     src = folder / (side + ".xml")
+    check_launch(src.read_bytes(), case)
     digest = sha(src)
     identity = dict(case=case.name, side=side, buf=buf, xml=digest, mode=mode)
     receipt = dest / "result.json"

@@ -73,7 +73,7 @@ def compress_log(path):
 def main():
     action, key, mode, b, digest, token, *args = sys.argv[1:]
     case, buf = CASES[key], int(b)
-    require(re.fullmatch("[0-9a-f]{64}", digest) and 0 < buf <= case.cap, "bad XML or buffer")
+    require(re.fullmatch("[0-9a-f]{64}", digest) and (0 < buf <= case.cap or buf == 16), "bad XML or buffer")
     path = BASE / "xml" / (digest + ".xml")
     require(sha(path) == digest, "worker XML hash")
     if action == "audit":

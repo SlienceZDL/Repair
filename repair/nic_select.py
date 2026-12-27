@@ -21,7 +21,7 @@ def measured_pairs(case, medians, target, *, partial=False):
     for b, table in medians.items():
         require(
             (set(table) <= subset if partial else set(table) == subset)
-            and int(b) in (case.cap, case.cap // 2, case.cap // 4),
+            and int(b) in (4, 16, case.cap // 2, case.cap // 4),
             "incomplete screen",
         )
         for value in table.values():

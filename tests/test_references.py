@@ -18,6 +18,7 @@ class ReferenceFiles(unittest.TestCase):
         lines = (ROOT / "SHA256SUMS").read_text().splitlines()
         names = ["A100-Algbw.md", "修复/修复前后algbw.csv"]
         names += [f"热图/2x8-{op}.{ext}" for op in ("AG", "AR") for ext in ("csv", "pdf")]
+        names.append("rail-structure.csv")
         self.assertEqual(len(lines), len(names))
         for line, name in zip(lines, names, strict=True):
             self.assertEqual(
